@@ -25,9 +25,9 @@ from optimizer import (
     select_candidate_hub_pairs,
 )
 from providers import (
-    AmadeusFlightProvider,
     CSVHubProvider,
     DiskResponseCache,
+    IgnavFlightProvider,
     IrctcDevTrainProvider,
     LocalRailwayCatalog,
     MockFlightProvider,
@@ -261,8 +261,7 @@ def test_parse_travel_date_input_formats() -> None:
 def test_live_provider_stubs_require_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     """Live provider stubs surface clear errors when credentials are missing."""
     monkeypatch.delenv("IRCTC_DEV_API_KEY", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
 
     provider = CSVHubProvider()
     rail_hubs = {h.code: h for h in provider.load_hubs() if h.mode == "rail"}
@@ -271,11 +270,11 @@ def test_live_provider_stubs_require_credentials(monkeypatch: pytest.MonkeyPatch
     train_provider = get_train_provider(force_mock=False)
     flight_provider = get_flight_provider(force_mock=False)
     assert isinstance(train_provider, IrctcDevTrainProvider)
-    assert isinstance(flight_provider, AmadeusFlightProvider)
+    assert isinstance(flight_provider, IgnavFlightProvider)
 
     with pytest.raises(RuntimeError, match="IRCTC_DEV_API_KEY"):
         train_provider.search_trains(rail_hubs["CDG"], rail_hubs["LKO"], date(2026, 12, 10))
-    with pytest.raises(RuntimeError, match="AMADEUS_CLIENT_ID"):
+    with pytest.raises(RuntimeError, match="IGNAV_API_KEY"):
         flight_provider.search_flights(flight_hubs["IXC"], flight_hubs["LKO"], date(2026, 12, 10))
 
 
@@ -329,7 +328,7 @@ def test_live_providers_are_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("USE_MOCK_PROVIDERS", raising=False)
     assert use_mock_providers() is False
     assert isinstance(get_train_provider(), IrctcDevTrainProvider)
-    assert isinstance(get_flight_provider(), AmadeusFlightProvider)
+    assert isinstance(get_flight_provider(), IgnavFlightProvider)
 
 
 def test_parse_irctc_availability_formats() -> None:
@@ -399,8 +398,7 @@ def test_irctc_dev_provider_live_pipeline_and_14day_disk_cache(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """IrctcDevTrainProvider uses trains/search, fare?class=all, 14-day availability & cache."""
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
 
     today = date(2026, 12, 6)
     travel_date = date(2026, 12, 16)
@@ -476,7 +474,7 @@ def test_irctc_dev_provider_live_pipeline_and_14day_disk_cache(
         origin_radius_km=80.0,
         dest_radius_km=80.0,
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=today,
     )
 
@@ -487,7 +485,7 @@ def test_irctc_dev_provider_live_pipeline_and_14day_disk_cache(
     assert by_class["3A"].transit_leg.availability.raw_label == "AVL - 19"
     assert by_class["SL"].transit_leg.cost_inr == 365.0
     assert by_class["SL"].transit_leg.availability.raw_label == "GNWL 7"
-    assert any("AMADEUS_CLIENT_ID" in w for w in res.warnings)
+    assert any("IGNAV_API_KEY" in w for w in res.warnings)
 
     # Re-running the exact same search makes ZERO new HTTP calls (served from DiskResponseCache)
     calls_before = len(calls)
@@ -498,7 +496,7 @@ def test_irctc_dev_provider_live_pipeline_and_14day_disk_cache(
         origin_radius_km=80.0,
         dest_radius_km=80.0,
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=today,
     )
     assert len(res_repeat.routes) == 2
@@ -521,8 +519,7 @@ def test_local_railway_catalog_and_availability_only_live_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With data/railways.db, IrctcDevTrainProvider only calls /availability (0 search/fare calls)."""
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
 
     catalog = LocalRailwayCatalog()
     assert catalog.is_available()
@@ -573,7 +570,7 @@ def test_local_railway_catalog_and_availability_only_live_calls(
         travel_date=sat,
         max_rail_pairs=2,
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=date(2026, 12, 6),
     )
     assert res.routes
@@ -589,8 +586,7 @@ def test_kanpur_to_kota_live_search_finds_all_4_trains_within_10_rpm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Default live search mode discovers all 4 CNB->KOTA trains and checks them within 10 rpm."""
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
     monkeypatch.delenv("USE_LOCAL_RAILWAYS_DB", raising=False)
 
     calls: list[str] = []
@@ -641,7 +637,7 @@ def test_kanpur_to_kota_live_search_finds_all_4_trains_within_10_rpm(
         destination_city="Kota",
         travel_date=date(2026, 12, 26),
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=date(2026, 12, 6),
     )
     assert len(res.routes) == 4
@@ -651,65 +647,103 @@ def test_kanpur_to_kota_live_search_finds_all_4_trains_within_10_rpm(
     mem_cache.close()
 
 
-def test_amadeus_flight_provider_live_pipeline() -> None:
-    """AmadeusFlightProvider authenticates via OAuth2 and parses Flight Offers v2."""
+def test_ignav_flight_provider_live_pipeline_and_credit_optimizations() -> None:
+    """IgnavFlightProvider parses POST /fares/one-way JSON, caches 12h on disk, and skips low-budget."""
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request.url.path)
-        if request.url.path == "/v1/security/oauth2/token":
-            return httpx.Response(200, json={"access_token": "tok-123", "expires_in": 1799})
-        if request.url.path == "/v2/shopping/flight-offers":
-            assert request.headers["Authorization"] == "Bearer tok-123"
-            return httpx.Response(
-                200,
-                json={
-                    "dictionaries": {"carriers": {"6E": "IndiGo"}},
-                    "data": [
-                        {
-                            "numberOfBookableSeats": 6,
-                            "price": {"currency": "INR", "grandTotal": "4299.00"},
-                            "itineraries": [
+        assert request.method == "POST"
+        assert request.url.path == "/api/fares/one-way"
+        assert request.headers["X-Api-Key"] == "ignav-123"
+        return httpx.Response(
+            200,
+            json={
+                "origin": "IXC",
+                "destination": "LKO",
+                "itineraries": [
+                    {
+                        "price": {"amount": 4299, "currency": "INR"},
+                        "cabin_class": "economy",
+                        "outbound": {
+                            "carrier": "IndiGo",
+                            "duration_minutes": 85,
+                            "segments": [
                                 {
-                                    "duration": "PT1H25M",
-                                    "segments": [
-                                        {
-                                            "carrierCode": "6E",
-                                            "number": "6421",
-                                            "departure": {"at": "2026-12-20T09:15:00"},
-                                            "arrival": {"at": "2026-12-20T10:40:00"},
-                                        }
-                                    ],
+                                    "marketing_carrier_code": "6E",
+                                    "flight_number": "6421",
+                                    "departure_time_local": "2026-12-20T09:15:00",
+                                    "arrival_time_local": "2026-12-20T10:40:00",
+                                    "duration_minutes": 85,
                                 }
                             ],
-                            "travelerPricings": [
-                                {"fareDetailsBySegment": [{"cabin": "ECONOMY"}]}
+                        },
+                    },
+                    {
+                        "price": {"amount": 72, "currency": "USD"},
+                        "cabin_class": "economy",
+                        "outbound": {
+                            "carrier": "Air India",
+                            "duration_minutes": 250,
+                            "segments": [
+                                {
+                                    "marketing_carrier_code": "AI",
+                                    "flight_number": "462",
+                                    "departure_time_local": "2026-12-20T11:30:00",
+                                    "arrival_time_local": "2026-12-20T12:30:00",
+                                    "duration_minutes": 60,
+                                },
+                                {
+                                    "marketing_carrier_code": "AI",
+                                    "flight_number": "811",
+                                    "departure_time_local": "2026-12-20T14:20:00",
+                                    "arrival_time_local": "2026-12-20T15:40:00",
+                                    "duration_minutes": 80,
+                                },
                             ],
-                        }
-                    ],
-                },
-            )
-        raise AssertionError(f"Unexpected path: {request.url.path}")
+                        },
+                    },
+                ],
+            },
+        )
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    flights = AmadeusFlightProvider(
-        client_id="cid", client_secret="csec", environment="test", client=client
-    )
+    mem_cache = DiskResponseCache(":memory:")
+    flights = IgnavFlightProvider(api_key="ignav-123", cache=mem_cache, client=client)
     hubs = {h.code: h for h in CSVHubProvider().load_hubs() if h.mode == "flight"}
 
     travel_date = date.today() + timedelta(days=10)
     legs = flights.search_flights(hubs["IXC"], hubs["LKO"], travel_date)
-    assert len(legs) == 1
+    assert len(legs) == 2
     assert legs[0].service_id == "6E-6421"
     assert legs[0].operator == "IndiGo"
     assert legs[0].duration_minutes == 85
     assert legs[0].cost_inr == 4299.0
-    assert legs[0].availability.raw_label == "AVL - 6"
-    assert legs[0].cabin_or_class == "Economy"
-    # Second call uses cached offer without extra HTTP requests
+    assert legs[0].departure_time == "09:15"
+    assert legs[0].arrival_time == "10:40"
+    assert legs[1].service_id == "AI-462/AI-811"
+    assert legs[1].cost_inr == 72.0 * 85.0  # USD fallback converted to INR
+    assert "1-Stop" in legs[1].service_name
+
+    # Second call hits SQLite DiskResponseCache without spending another Ignav credit
     legs_cached = flights.search_flights(hubs["IXC"], hubs["LKO"], travel_date)
-    assert len(legs_cached) == 1
-    assert calls == ["/v1/security/oauth2/token", "/v2/shopping/flight-offers"]
+    assert len(legs_cached) == 2
+    assert len(calls) == 1
+
+    # Tight budget (< Rs 1500 remaining) skips live Ignav call altogether to preserve credits
+    budget_res = optimize_routes(
+        origin_city="Chandigarh",
+        destination_city="Lucknow",
+        travel_date=travel_date + timedelta(days=1),
+        mode_filter="flight",
+        max_budget_inr=1200.0,
+        train_provider=MockTrainProvider(),
+        flight_provider=flights,
+    )
+    assert budget_res.routes == []
+    assert len(calls) == 1
+    assert any("save credits" in w.lower() for w in budget_res.warnings)
+    mem_cache.close()
 
 
 def test_live_mode_errors_clearly_when_both_keys_missing(
@@ -717,8 +751,7 @@ def test_live_mode_errors_clearly_when_both_keys_missing(
 ) -> None:
     """optimize_routes raises a clear RuntimeError if live mode has zero API keys."""
     monkeypatch.delenv("IRCTC_DEV_API_KEY", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
     monkeypatch.setenv("USE_MOCK_PROVIDERS", "false")
 
     with pytest.raises(RuntimeError, match="IRCTC_DEV_API_KEY"):
@@ -729,8 +762,7 @@ def test_rate_limit_10_nearest_first_20_cap_and_paced_continuation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Checks 10 nearest in minute 1, caps total trains at 20, and paces up to 20."""
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
 
     sat = date(2026, 12, 12)
     calls: list[str] = []
@@ -775,7 +807,7 @@ def test_rate_limit_10_nearest_first_20_cap_and_paced_continuation(
         max_trains_total=20,
         pace_rate_limit=False,
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=date(2026, 12, 6),
     )
     assert len(calls) == 10
@@ -796,7 +828,7 @@ def test_rate_limit_10_nearest_first_20_cap_and_paced_continuation(
         max_trains_total=20,
         pace_rate_limit=True,
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=date(2026, 12, 6),
     )
     assert len(sleeps) == 1
@@ -810,8 +842,7 @@ def test_http_429_returns_partial_results_cleanly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An unexpected HTTP 429 mid-batch preserves fetched routes and sets retry_after."""
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
 
     counter = {"n": 0}
 
@@ -843,7 +874,7 @@ def test_http_429_returns_partial_results_cleanly(
         max_rail_pairs=4,
         pace_rate_limit=False,
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=date(2026, 12, 6),
     )
     assert len(res.routes) == 2
@@ -856,8 +887,7 @@ def test_irctc_dev_camel_case_search_schema_day_offset_and_unreserved_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Live irctc.dev trainNo/departure/runningDays list + day offset + UNRESERVED filter."""
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
     monkeypatch.setenv("USE_LOCAL_RAILWAYS_DB", "false")
 
     avail_trains_called: list[str] = []
@@ -961,7 +991,7 @@ def test_irctc_dev_camel_case_search_schema_day_offset_and_unreserved_filter(
         destination_city="Kota",
         travel_date=date(2026, 12, 25),  # Friday; 19038 runs Thu with dayOffset=1
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=date(2026, 12, 6),
     )
     found_ids = {r.transit_leg.service_id for r in res.routes}
@@ -1044,8 +1074,7 @@ def test_class_selector_top_2_and_strict_single_class_filtering(
     """Top 2 checks both 3A and SL per train; explicit class (e.g. SL) strictly filters to SL."""
     import gui
 
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
     monkeypatch.setenv("USE_LOCAL_RAILWAYS_DB", "false")
 
     def fake_irctc_dev(url: str, _headers: dict[str, str], _timeout: float) -> dict:
@@ -1102,7 +1131,7 @@ def test_class_selector_top_2_and_strict_single_class_filtering(
         max_classes_per_train=max_top2,
         strict_classes=strict_top2,
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=date(2026, 12, 6),
     )
     assert {(r.transit_leg.service_id, r.transit_leg.cabin_or_class) for r in res_top2.routes} == {
@@ -1121,7 +1150,7 @@ def test_class_selector_top_2_and_strict_single_class_filtering(
         max_classes_per_train=max_sl,
         strict_classes=strict_sl,
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=date(2026, 12, 6),
     )
     assert len(res_sl.routes) == 1
@@ -1132,18 +1161,18 @@ def test_class_selector_top_2_and_strict_single_class_filtering(
 def test_waitlist_and_regret_filter_removes_unviable_options(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Routes with REGRET, GNWL>60, RLWL>=30, PQWL>=23, TQWL>=15 (+50% caps) are filtered."""
+    """Routes with REGRET, GNWL>40, RLWL>=20, PQWL>=15, TQWL>=10 are filtered when >=6 rail options exist."""
     assert is_viable_availability(AvailabilityStatus.regret()) is False
     assert is_viable_availability(AvailabilityStatus.available(12)) is True
     assert is_viable_availability(AvailabilityStatus.rac(8)) is True
-    assert is_viable_availability(AvailabilityStatus.waitlist(60, "GNWL")) is True
-    assert is_viable_availability(AvailabilityStatus.waitlist(61, "GNWL")) is False
-    assert is_viable_availability(AvailabilityStatus.waitlist(29, "RLWL")) is True
-    assert is_viable_availability(AvailabilityStatus.waitlist(30, "RLWL")) is False
-    assert is_viable_availability(AvailabilityStatus.waitlist(22, "PQWL")) is True
-    assert is_viable_availability(AvailabilityStatus.waitlist(23, "PQWL")) is False
-    assert is_viable_availability(AvailabilityStatus.waitlist(14, "TQWL")) is True
-    assert is_viable_availability(AvailabilityStatus.waitlist(15, "TQWL")) is False
+    assert is_viable_availability(AvailabilityStatus.waitlist(40, "GNWL")) is True
+    assert is_viable_availability(AvailabilityStatus.waitlist(41, "GNWL")) is False
+    assert is_viable_availability(AvailabilityStatus.waitlist(19, "RLWL")) is True
+    assert is_viable_availability(AvailabilityStatus.waitlist(20, "RLWL")) is False
+    assert is_viable_availability(AvailabilityStatus.waitlist(14, "PQWL")) is True
+    assert is_viable_availability(AvailabilityStatus.waitlist(15, "PQWL")) is False
+    assert is_viable_availability(AvailabilityStatus.waitlist(9, "TQWL")) is True
+    assert is_viable_availability(AvailabilityStatus.waitlist(10, "TQWL")) is False
 
     # Compound strings from irctc.dev ('REGRET/RLWL 13' -> RLWL 13, 'PQWL13/WL7' -> PQWL 7)
     from providers.trains import parse_irctc_availability
@@ -1160,17 +1189,19 @@ def test_waitlist_and_regret_filter_removes_unviable_options(
 
     assert parse_irctc_availability("REGRET/WL").status_type == "REGRET"
 
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
     monkeypatch.setenv("USE_LOCAL_RAILWAYS_DB", "false")
 
     statuses_by_train = {
         "10001": "REGRET",
-        "10002": "GNWL65/WL61",  # GNWL 61 > 60 -> removed
-        "10003": "RLWL 30",      # RLWL 30 >= 30 -> removed
-        "10004": "GNWL60/WL55",  # GNWL 55 <= 60 -> kept
-        "10005": "PQWL13/WL7",   # PQWL 7 < 23 -> kept
-        "10006": "REGRET/RLWL 13",  # RLWL 13 < 30 -> kept
+        "10002": "GNWL45/WL41",  # GNWL 41 > 40 -> removed
+        "10003": "RLWL 20",      # RLWL 20 >= 20 -> removed
+        "10004": "GNWL40/WL35",  # GNWL 35 <= 40 -> kept
+        "10005": "PQWL13/WL7",   # PQWL 7 < 15 -> kept
+        "10006": "REGRET/RLWL 13",  # RLWL 13 < 20 -> kept
+        "10007": "AVAILABLE-0010",  # kept
+        "10008": "RAC 4",        # kept
+        "10009": "GNWL20/WL10",  # kept
     }
 
     def fake_irctc_dev(url: str, _headers: dict[str, str], _timeout: float) -> dict:
@@ -1204,7 +1235,7 @@ def test_waitlist_and_regret_filter_removes_unviable_options(
     mem_cache = DiskResponseCache(":memory:")
     live_trains = IrctcDevTrainProvider(
         api_key="irctc-dev-key",
-        max_trains_per_pair=6,
+        max_trains_per_pair=10,
         max_classes_per_train=1,
         max_trains_total=20,
         requests_per_minute=20,
@@ -1216,20 +1247,81 @@ def test_waitlist_and_regret_filter_removes_unviable_options(
         destination_city="Kota",
         travel_date=date(2026, 12, 25),
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=date(2026, 12, 6),
     )
-    assert {r.transit_leg.service_id for r in res.routes} == {"10004", "10005", "10006"}
+    assert {r.transit_leg.service_id for r in res.routes} == {"10004", "10005", "10006", "10007", "10008", "10009"}
     assert any("Filtered out 3 unviable option(s)" in w for w in res.warnings)
     mem_cache.close()
+
+    # Fallback: when fewer than 6 viable rail results exist, relax WL caps (never REGRET) to reach 6
+    sparse_statuses = {
+        "10001": "REGRET",
+        "10002": "GNWL 45",
+        "10003": "RLWL 25",
+        "10004": "GNWL 10",
+        "10005": "AVAILABLE-0005",
+        "10006": "RAC 3",
+        "10007": "GNWL 50",
+    }
+
+    def fake_sparse(url: str, _headers: dict[str, str], _timeout: float) -> dict:
+        if "/api/v1/trains/search" in url:
+            if "from=CNB" in url and "to=KOTA" in url:
+                return {
+                    "success": True,
+                    "data": [
+                        {
+                            "trainNo": tid,
+                            "trainName": f"Train {tid}",
+                            "fromStation": "CNB",
+                            "toStation": "KOTA",
+                            "departure": "10:00",
+                            "arrival": "18:00",
+                            "durationMin": 480,
+                            "classes": ["3A"],
+                        }
+                        for tid in sparse_statuses
+                    ],
+                }
+            return {"success": True, "data": []}
+        if "/availability" in url:
+            tid = url.split("/trains/")[1].split("/")[0]
+            return {
+                "success": True,
+                "availability": [{"date": "2026-12-25", "status": sparse_statuses[tid]}],
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    mem_cache2 = DiskResponseCache(":memory:")
+    sparse_trains = IrctcDevTrainProvider(
+        api_key="irctc-dev-key",
+        max_trains_per_pair=10,
+        max_classes_per_train=1,
+        max_trains_total=20,
+        requests_per_minute=20,
+        cache=mem_cache2,
+        request_fn=fake_sparse,
+    )
+    res_sparse = optimize_routes(
+        origin_city="Kanpur",
+        destination_city="Kota",
+        travel_date=date(2026, 12, 25),
+        train_provider=sparse_trains,
+        flight_provider=IgnavFlightProvider(api_key=""),
+        reference_date=date(2026, 12, 6),
+    )
+    assert len(res_sparse.routes) == 6
+    assert "10001" not in {r.transit_leg.service_id for r in res_sparse.routes}
+    assert any("Relaxed waitlist limits for 3 option(s) to ensure at least 6 rail results." in w for w in res_sparse.warnings)
+    mem_cache2.close()
 
 
 def test_pro_tier_has_no_rate_limit_caps_at_20_trains_and_filters_wl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Default Pro mode enforces 0 per-minute rate limits, checks up to 20 trains immediately, and filters."""
-    monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
-    monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("IGNAV_API_KEY", raising=False)
 
     train_catalog = [
         {
@@ -1280,7 +1372,7 @@ def test_pro_tier_has_no_rate_limit_caps_at_20_trains_and_filters_wl(
         travel_date=date(2026, 12, 25),
         max_trains_total=20,
         train_provider=live_trains,
-        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        flight_provider=IgnavFlightProvider(api_key=""),
         reference_date=date(2026, 12, 6),
     )
 
@@ -1348,3 +1440,50 @@ def test_sabarmati_bg_supported_and_yards_legacy_codes_cleaned() -> None:
             assert db.execute("SELECT 1 FROM stations WHERE code = ?", (new_code,)).fetchone() is not None
     finally:
         db.close()
+
+
+def test_expanded_tier2_cities_and_hubs_supported() -> None:
+    """Expanded Tier-2 cities (Meerut, Bhuj, Azamgarh, Bhilai, Goa, Hubballi, etc.) resolve cleanly."""
+    provider = CSVHubProvider()
+    hubs = provider.load_hubs()
+
+    expected = {
+        "Meerut": {"MTC", "MUT"},
+        "Bhuj": {"BHUJ", "BHJ"},
+        "Azamgarh": {"AMH"},
+        "Bhilai": {"BIA", "BPHB", "DURG"},
+        "Darbhanga": {"DBG", "DBR"},
+        "Goa": {"MAO", "GOI"},
+        "Hubballi": {"UBL", "HBX"},
+        "Dibrugarh": {"DBRG", "DIB"},
+        "Warangal": {"WL", "KZJ"},
+    }
+    for city_name, req_codes in expected.items():
+        loc = provider.resolve_city(city_name)
+        inc, _ = filter_hubs_within_radius((loc.latitude, loc.longitude), hubs, 80.0, side="origin")
+        assert req_codes.issubset({h.code for h in inc}), f"Missing hubs for {city_name}"
+
+    assert provider.resolve_city("Aurangabad").name == "Chhatrapati Sambhajinagar"
+    assert provider.resolve_city("Kathgodam").name == "Haldwani"
+
+
+def test_gui_city_filter_and_dark_theme() -> None:
+    """GUI city search prioritizes prefix matches and provides dark/light theme palettes."""
+    import gui
+
+    cities = ["New Delhi", "Kanpur", "Kochi", "Muzaffarpur", "Meerut", "Ajmer"]
+    assert gui.filter_cities(cities, "") == cities
+    assert gui.filter_cities(cities, "ka") == ["Kanpur"]
+    assert gui.filter_cities(cities, "me") == ["Meerut", "Ajmer"]
+    assert set(gui.THEMES.keys()) == {"dark", "light"}
+    for mode in ("dark", "light"):
+        assert {"bg", "surface", "fg", "accent", "avl_bg", "danger_bg"}.issubset(gui.THEMES[mode].keys())
+
+
+def test_default_transport_mode_is_rail() -> None:
+    """Default transport mode in CLI and GUI is 'rail'."""
+    import gui
+    import main
+
+    assert gui.DEFAULT_TRANSPORT_MODE == "rail"
+    assert main.parse_args([]).mode == "rail"

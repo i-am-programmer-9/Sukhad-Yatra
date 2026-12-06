@@ -1,12 +1,10 @@
-"""Flight transit provider interfaces, pan-India date-aware mock data, and Amadeus stub."""
+"""Flight transit provider interfaces, pan-India date-aware mock data, and Ignav Flight API."""
 
 from __future__ import annotations
 
 import hashlib
 import os
 import re
-import threading
-import time
 from datetime import date
 from typing import Any, Protocol
 
@@ -14,6 +12,7 @@ import httpx
 
 from config import FLIGHT_BOOKING_WINDOW_DAYS, haversine_km
 from models import AvailabilityStatus, Hub, TransitLeg
+from providers.cache import DiskResponseCache
 
 
 class FlightProvider(Protocol):
@@ -174,86 +173,86 @@ class MockFlightProvider:
         return legs
 
 
-_ISO_DURATION_RE = re.compile(r"^PT(?:(\d+)H)?(?:(\d+)M)?$", re.IGNORECASE)
+_HHMM_RE = re.compile(r"(\d{1,2}:\d{2})")
 
 
-def _parse_iso_duration_minutes(raw_duration: str) -> int:
-    """Parse ISO-8601 durations like 'PT1H25M' or 'PT55M' into integer minutes."""
-    match = _ISO_DURATION_RE.match((raw_duration or "").strip())
+def _extract_hhmm(raw_time: str) -> str:
+    """Extract 'HH:MM' from ISO timestamps like '2026-12-25T15:10:00'."""
+    match = _HHMM_RE.search(str(raw_time or "").strip())
     if not match:
-        return 90
-    hours = int(match.group(1) or 0)
-    minutes = int(match.group(2) or 0)
-    return max(1, hours * 60 + minutes)
+        return "00:00"
+    h, m = map(int, match.group(1).split(":"))
+    return f"{h % 24:02d}:{m % 60:02d}"
 
 
-class AmadeusFlightProvider:
-    """Live flight provider powered by Amadeus Flight Offers Search v2 API."""
+class IgnavFlightProvider:
+    """Live domestic/international flights via Ignav Flight API with 12h SQLite disk cache."""
+
+    DEFAULT_CACHE_HOURS = 12
+    DEFAULT_BASE_URL = "https://ignav.com/api"
+    _USD_TO_INR_FALLBACK = 85.0
 
     def __init__(
         self,
-        client_id: str | None = None,
-        client_secret: str | None = None,
-        environment: str | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
         max_offers: int = 5,
-        timeout_seconds: float = 15.0,
+        cache_ttl_seconds: int | None = None,
+        timeout_seconds: float = 20.0,
+        cache: DiskResponseCache | None = None,
         client: httpx.Client | None = None,
     ) -> None:
-        self.client_id = (
-            client_id if client_id is not None else os.getenv("AMADEUS_CLIENT_ID", "")
+        self.api_key = (
+            api_key if api_key is not None else os.getenv("IGNAV_API_KEY", "")
         ).strip()
-        self.client_secret = (
-            client_secret if client_secret is not None else os.getenv("AMADEUS_CLIENT_SECRET", "")
-        ).strip()
-        self.environment = (
-            environment if environment is not None else os.getenv("AMADEUS_ENV", "test")
-        ).strip().lower()
         self.base_url = (
-            "https://api.amadeus.com"
-            if self.environment in {"prod", "production"}
-            else "https://test.api.amadeus.com"
+            base_url if base_url is not None else os.getenv("IGNAV_BASE_URL", self.DEFAULT_BASE_URL)
+        ).strip().rstrip("/")
+        self.max_offers = max(1, max_offers)
+        cache_hours = int(os.getenv("IGNAV_FLIGHT_CACHE_HOURS", str(self.DEFAULT_CACHE_HOURS)))
+        self.cache_ttl_seconds = (
+            cache_ttl_seconds
+            if cache_ttl_seconds is not None
+            else max(1, cache_hours) * 3600
         )
-        self.max_offers = max_offers
         self.timeout_seconds = timeout_seconds
+        self._cache = cache or DiskResponseCache()
         self._client = client
-        self._lock = threading.Lock()
-        self._access_token: str | None = None
-        self._token_expires_at: float = 0.0
-        self._offer_cache: dict[tuple[str, str, str], list[TransitLeg]] = {}
 
     def api_ready(self) -> bool:
-        """Return True if Amadeus credentials are set."""
-        return bool(self.client_id and self.client_secret)
+        """Return True if an Ignav API key is configured."""
+        return bool(self.api_key)
 
-    def _get_token(self, client: httpx.Client) -> str:
-        """Obtain and cache an OAuth2 Bearer token from Amadeus."""
-        with self._lock:
-            if self._access_token and time.monotonic() < self._token_expires_at:
-                return self._access_token
+    def _fetch_one_way_payload(
+        self,
+        origin_code: str,
+        dest_code: str,
+        travel_date: date,
+    ) -> dict[str, Any]:
+        url = f"{self.base_url}/fares/one-way"
+        headers = {
+            "X-Api-Key": self.api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        body = {
+            "origin": origin_code,
+            "destination": dest_code,
+            "departure_date": travel_date.isoformat(),
+        }
+        if self._client is not None:
+            resp = self._client.post(url, headers=headers, json=body, timeout=self.timeout_seconds)
+        else:
+            with httpx.Client(timeout=self.timeout_seconds) as client:
+                resp = client.post(url, headers=headers, json=body)
 
-        resp = client.post(
-            f"{self.base_url}/v1/security/oauth2/token",
-            data={
-                "grant_type": "client_credentials",
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-            },
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            timeout=self.timeout_seconds,
-        )
         if resp.status_code in {401, 403}:
-            raise RuntimeError(
-                "Amadeus authentication failed. Verify AMADEUS_CLIENT_ID and AMADEUS_CLIENT_SECRET."
-            )
+            raise RuntimeError("Ignav authentication failed. Verify IGNAV_API_KEY in .env.")
+        if resp.status_code in {402, 429}:
+            raise RuntimeError(f"Ignav quota / rate limit reached (HTTP {resp.status_code}).")
         resp.raise_for_status()
-        data = resp.json()
-        token = str(data["access_token"])
-        expires_in = int(data.get("expires_in", 1799))
-
-        with self._lock:
-            self._access_token = token
-            self._token_expires_at = time.monotonic() + max(60, expires_in - 30)
-        return token
+        payload = resp.json()
+        return payload if isinstance(payload, dict) else {}
 
     def search_flights(
         self,
@@ -261,8 +260,15 @@ class AmadeusFlightProvider:
         dest_hub: Hub,
         travel_date: date,
     ) -> list[TransitLeg]:
-        """Query Amadeus Flight Offers Search v2 API for origin_hub -> dest_hub."""
+        """Query Ignav POST /api/fares/one-way for origin_hub -> dest_hub (with 12h disk cache)."""
         if origin_hub.mode != "flight" or dest_hub.mode != "flight" or origin_hub.code == dest_hub.code:
+            return []
+
+        straight_km = haversine_km(
+            (origin_hub.latitude, origin_hub.longitude),
+            (dest_hub.latitude, dest_hub.longitude),
+        )
+        if straight_km < 180.0:
             return []
 
         days_ahead = (travel_date - date.today()).days
@@ -271,68 +277,76 @@ class AmadeusFlightProvider:
 
         if not self.api_ready():
             raise RuntimeError(
-                "AMADEUS_CLIENT_ID / AMADEUS_CLIENT_SECRET are not configured. "
-                "Add them to .env (or set USE_MOCK_PROVIDERS=true for offline testing)."
+                "IGNAV_API_KEY is not configured. Add it to .env "
+                "(or set USE_MOCK_PROVIDERS=true for offline testing)."
             )
 
-        cache_key = (origin_hub.code, dest_hub.code, travel_date.isoformat())
-        with self._lock:
-            if cache_key in self._offer_cache:
-                return [leg.model_copy() for leg in self._offer_cache[cache_key]]
+        cache_key = (
+            f"ignav:flights:{origin_hub.code}:{dest_hub.code}:{travel_date.isoformat()}:{self.max_offers}"
+        )
+        cached = self._cache.get(cache_key)
+        if isinstance(cached, list):
+            return [TransitLeg.model_validate(item) for item in cached]
 
-        if self._client is not None:
-            payload = self._fetch_offers_payload(self._client, origin_hub.code, dest_hub.code, travel_date)
-        else:
-            with httpx.Client(timeout=self.timeout_seconds) as client:
-                payload = self._fetch_offers_payload(client, origin_hub.code, dest_hub.code, travel_date)
-
-        carriers: dict[str, str] = {}
-        dictionaries = payload.get("dictionaries")
-        if isinstance(dictionaries, dict) and isinstance(dictionaries.get("carriers"), dict):
-            carriers = {str(k): str(v) for k, v in dictionaries["carriers"].items()}
+        payload = self._fetch_one_way_payload(origin_hub.code, dest_hub.code, travel_date)
+        raw_itins = payload.get("itineraries") or []
+        if not isinstance(raw_itins, list):
+            raw_itins = []
 
         legs: list[TransitLeg] = []
-        for offer in payload.get("data") or []:
-            if not isinstance(offer, dict):
+        for itin in raw_itins:
+            if not isinstance(itin, dict):
                 continue
-            itineraries = offer.get("itineraries") or []
-            if not itineraries:
+            price_obj = itin.get("price") or {}
+            try:
+                amount = float(price_obj.get("amount") or 0.0)
+            except (TypeError, ValueError):
                 continue
-            itin = itineraries[0]
-            segments = itin.get("segments") or []
-            if not segments:
+            if amount <= 0:
+                continue
+            currency = str(price_obj.get("currency") or "INR").strip().upper()
+            cost_inr = amount if currency == "INR" else (
+                amount * self._USD_TO_INR_FALLBACK if currency == "USD" else amount
+            )
+
+            outbound = itin.get("outbound") or {}
+            segments = outbound.get("segments") or []
+            if not isinstance(segments, list) or not segments:
                 continue
 
             first_seg = segments[0]
             last_seg = segments[-1]
-            carrier_code = str(first_seg.get("carrierCode") or "")
+            operator_name = str(
+                outbound.get("carrier")
+                or first_seg.get("operating_carrier_name")
+                or first_seg.get("marketing_carrier_code")
+                or "Airline"
+            ).strip()
             flight_nums = "/".join(
-                f"{s.get('carrierCode', '')}-{s.get('number', '')}" for s in segments
-            )
-            operator_name = carriers.get(carrier_code, carrier_code or "Airline")
+                f"{s.get('marketing_carrier_code', '')}-{s.get('flight_number', '')}".strip("-")
+                for s in segments
+            ) or operator_name
             stops_label = "Non-Stop" if len(segments) == 1 else f"{len(segments) - 1}-Stop"
 
-            dep_at = str((first_seg.get("departure") or {}).get("at") or "")
-            arr_at = str((last_seg.get("arrival") or {}).get("at") or "")
-            dep_hhmm = dep_at[11:16] if len(dep_at) >= 16 else "00:00"
-            arr_hhmm = arr_at[11:16] if len(arr_at) >= 16 else "00:00"
+            dep_time = _extract_hhmm(
+                str(first_seg.get("departure_time_local") or first_seg.get("departure_time_utc") or "")
+            )
+            arr_time = _extract_hhmm(
+                str(last_seg.get("arrival_time_local") or last_seg.get("arrival_time_utc") or "")
+            )
+            try:
+                duration_min = max(
+                    1,
+                    int(
+                        outbound.get("duration_minutes")
+                        or sum(int(s.get("duration_minutes") or 0) for s in segments)
+                        or 90
+                    ),
+                )
+            except (TypeError, ValueError):
+                duration_min = 90
 
-            duration_min = _parse_iso_duration_minutes(str(itin.get("duration") or ""))
-            grand_total = float((offer.get("price") or {}).get("grandTotal") or 0.0)
-            if grand_total <= 0:
-                continue
-
-            seats_val = offer.get("numberOfBookableSeats")
-            seats = int(seats_val) if isinstance(seats_val, (int, float)) and seats_val > 0 else 1
-
-            cabin = "Economy"
-            traveler_pricings = offer.get("travelerPricings") or []
-            if traveler_pricings and isinstance(traveler_pricings[0], dict):
-                fare_details = traveler_pricings[0].get("fareDetailsBySegment") or []
-                if fare_details and isinstance(fare_details[0], dict):
-                    raw_cabin = str(fare_details[0].get("cabin") or "ECONOMY")
-                    cabin = raw_cabin.title()
-
+            cabin = str(itin.get("cabin_class") or "Economy").strip().title()
             legs.append(
                 TransitLeg(
                     mode="flight",
@@ -341,42 +355,16 @@ class AmadeusFlightProvider:
                     service_name=f"{operator_name} {stops_label}",
                     origin_hub_code=origin_hub.code,
                     destination_code=dest_hub.code,
-                    departure_time=dep_hhmm,
-                    arrival_time=arr_hhmm,
+                    departure_time=dep_time,
+                    arrival_time=arr_time,
                     duration_minutes=duration_min,
-                    cost_inr=round(grand_total, 2),
-                    availability=AvailabilityStatus.available(seats),
+                    cost_inr=round(cost_inr, 2),
+                    availability=AvailabilityStatus.available(9),
                     cabin_or_class=cabin,
                 )
             )
 
-        with self._lock:
-            self._offer_cache[cache_key] = legs
-        return [leg.model_copy() for leg in legs]
-
-    def _fetch_offers_payload(
-        self,
-        client: httpx.Client,
-        origin_code: str,
-        dest_code: str,
-        travel_date: date,
-    ) -> dict[str, Any]:
-        token = self._get_token(client)
-        resp = client.get(
-            f"{self.base_url}/v2/shopping/flight-offers",
-            headers={"Authorization": f"Bearer {token}"},
-            params={
-                "originLocationCode": origin_code,
-                "destinationLocationCode": dest_code,
-                "departureDate": travel_date.isoformat(),
-                "adults": 1,
-                "currencyCode": "INR",
-                "max": self.max_offers,
-            },
-            timeout=self.timeout_seconds,
-        )
-        if resp.status_code == 429:
-            raise RuntimeError("Amadeus rate limit exceeded (HTTP 429).")
-        resp.raise_for_status()
-        payload = resp.json()
-        return payload if isinstance(payload, dict) else {"data": []}
+        legs.sort(key=lambda leg: (leg.cost_inr, leg.duration_minutes))
+        legs = legs[: self.max_offers]
+        self._cache.set(cache_key, [leg.model_dump() for leg in legs], self.cache_ttl_seconds)
+        return legs

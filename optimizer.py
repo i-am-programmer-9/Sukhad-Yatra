@@ -18,6 +18,7 @@ from config import (
     MAX_HUBS_PER_MODE,
     MAX_RAIL_PAIRS,
     MAX_TRAINS_TOTAL,
+    MIN_RAIL_RESULTS,
     PREFERENCE_CLASS_ORDER,
     PREFERENCE_WEIGHTS,
     TRAIN_BOOKING_WINDOW_DAYS,
@@ -279,22 +280,22 @@ def select_candidate_hub_pairs(
 
 
 def is_viable_availability(availability: AvailabilityStatus) -> bool:
-    """Return True if status is bookable and within WL caps (+50% thresholds).
+    """Return True if status is bookable and within standard WL caps.
 
-    Excludes REGRET, GNWL/WL > 60, RLWL >= 30, PQWL >= 23, and TQWL >= 15.
+    Excludes REGRET, GNWL/WL > 40, RLWL >= 20, PQWL >= 15, and TQWL >= 10.
     """
     status = availability.status_type
     if status == "REGRET":
         return False
     wl = availability.waitlist_number
     if status in {"GNWL", "WL"}:
-        return wl <= 60
+        return wl <= 40
     if status == "RLWL":
-        return wl < 30
+        return wl < 20
     if status == "PQWL":
-        return wl < 23
-    if status == "TQWL":
         return wl < 15
+    if status == "TQWL":
+        return wl < 10
     return True
 
 
@@ -394,11 +395,9 @@ def _append_route_option(
     last_mile_leg: LocalTransferLeg,
     leg: TransitLeg,
     max_budget_inr: float | None,
+    wl_fallback_rail: list[RouteOption] | None = None,
 ) -> str:
     """Assemble and append a RouteOption if viable and within budget."""
-    if not is_viable_availability(leg.availability):
-        return "filtered_unviable"
-
     total_cost = round(
         first_mile_leg.cost_inr + leg.cost_inr + last_mile_leg.cost_inr, 2
     )
@@ -413,21 +412,29 @@ def _append_route_option(
         + last_mile_leg.duration_minutes
     )
     penalty = calculate_waitlist_penalty(leg.availability)
-    candidates.append(
-        RouteOption(
-            origin_hub=o_hub,
-            dest_hub=d_hub,
-            first_mile_leg=first_mile_leg,
-            transit_leg=leg,
-            last_mile_leg=last_mile_leg,
-            buffer_minutes=buffer_minutes,
-            total_cost_inr=total_cost,
-            total_duration_minutes=total_duration,
-            waitlist_penalty=penalty,
-            score=0.0,
-            rank=0,
-        )
+    option = RouteOption(
+        origin_hub=o_hub,
+        dest_hub=d_hub,
+        first_mile_leg=first_mile_leg,
+        transit_leg=leg,
+        last_mile_leg=last_mile_leg,
+        buffer_minutes=buffer_minutes,
+        total_cost_inr=total_cost,
+        total_duration_minutes=total_duration,
+        waitlist_penalty=penalty,
+        score=0.0,
+        rank=0,
     )
+    if not is_viable_availability(leg.availability):
+        if (
+            wl_fallback_rail is not None
+            and o_hub.mode == "rail"
+            and leg.availability.status_type != "REGRET"
+        ):
+            wl_fallback_rail.append(option)
+        return "filtered_unviable"
+
+    candidates.append(option)
     return "added"
 
 
@@ -527,14 +534,14 @@ def optimize_routes(
         )
     if effective_mode_filter == "flight" and not flight_ready:
         raise RuntimeError(
-            "AMADEUS_CLIENT_ID / AMADEUS_CLIENT_SECRET are not configured. "
-            "Add them to .env for live flights (or set USE_MOCK_PROVIDERS=true / pass --mock)."
+            "IGNAV_API_KEY is not configured. "
+            "Add it to .env for live flights (or set USE_MOCK_PROVIDERS=true / pass --mock)."
         )
     if effective_mode_filter is None:
         if not rail_ready and not flight_ready:
             raise RuntimeError(
                 "Live API credentials are not configured. Set IRCTC_DEV_API_KEY (and optionally "
-                "AMADEUS_CLIENT_ID / AMADEUS_CLIENT_SECRET) in .env, or pass --mock."
+                "IGNAV_API_KEY) in .env, or pass --mock."
             )
         if not rail_ready:
             effective_mode_filter = "flight"
@@ -544,7 +551,7 @@ def optimize_routes(
         elif not flight_ready:
             effective_mode_filter = "rail"
             warnings.append(
-                "Live flight search skipped: AMADEUS_CLIENT_ID / AMADEUS_CLIENT_SECRET are not configured."
+                "Live flight search skipped: IGNAV_API_KEY is not configured."
             )
 
     first_mile_cache: dict[str, LocalTransferLeg] = {}
@@ -565,6 +572,7 @@ def optimize_routes(
 
     effective_classes = preferred_classes or PREFERENCE_CLASS_ORDER[preference]
     candidates: list[RouteOption] = []
+    wl_fallback_rail: list[RouteOption] = []
     pair_errors: list[str] = []
     deferred_rail_checks = 0
     retry_after_seconds = 0
@@ -649,7 +657,12 @@ def optimize_routes(
             if strict_classes and effective_classes and leg.cabin_or_class not in effective_classes:
                 continue
             fm, lm = _get_transfers(o_hub, d_hub)
-            if _append_route_option(candidates, o_hub, d_hub, fm, lm, leg, max_budget_inr) == "filtered_unviable":
+            if (
+                _append_route_option(
+                    candidates, o_hub, d_hub, fm, lm, leg, max_budget_inr, wl_fallback_rail
+                )
+                == "filtered_unviable"
+            ):
                 filtered_unviable += 1
 
         if deferred_rail_checks > 0:
@@ -669,6 +682,12 @@ def optimize_routes(
             )
             if remaining_budget <= 0:
                 continue
+        if o_hub.mode == "flight" and remaining_budget is not None and remaining_budget < 1500.0:
+            warnings.append(
+                f"Skipped flight search {o_hub.code}->{d_hub.code} to save credits "
+                f"(remaining budget ₹{remaining_budget:,.0f} < ₹1,500)."
+            )
+            continue
 
         try:
             transit_legs = _fetch_transit_legs(
@@ -699,15 +718,35 @@ def optimize_routes(
                 continue
             if (
                 _append_route_option(
-                    candidates, o_hub, d_hub, first_mile_leg, last_mile_leg, leg, max_budget_inr
+                    candidates,
+                    o_hub,
+                    d_hub,
+                    first_mile_leg,
+                    last_mile_leg,
+                    leg,
+                    max_budget_inr,
+                    wl_fallback_rail,
                 )
                 == "filtered_unviable"
             ):
                 filtered_unviable += 1
 
+    rail_count = sum(1 for r in candidates if r.transit_leg.mode == "rail")
+    if rail_count < MIN_RAIL_RESULTS and wl_fallback_rail:
+        wl_fallback_rail.sort(
+            key=lambda r: (r.waitlist_penalty, r.total_duration_minutes, r.total_cost_inr)
+        )
+        needed = MIN_RAIL_RESULTS - rail_count
+        restored = wl_fallback_rail[:needed]
+        candidates.extend(restored)
+        filtered_unviable = max(0, filtered_unviable - len(restored))
+        warnings.append(
+            f"Relaxed waitlist limits for {len(restored)} option(s) to ensure at least {MIN_RAIL_RESULTS} rail results."
+        )
+
     if filtered_unviable > 0:
         warnings.append(
-            f"Filtered out {filtered_unviable} unviable option(s) (REGRET or GNWL>60 / RLWL>=30 / PQWL>=23 / TQWL>=15)."
+            f"Filtered out {filtered_unviable} unviable option(s) (REGRET or GNWL>40 / RLWL>=20 / PQWL>=15 / TQWL>=10)."
         )
 
     if pair_errors:

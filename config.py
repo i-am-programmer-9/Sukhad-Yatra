@@ -42,7 +42,9 @@ DEFAULT_DEST_RADIUS_KM = float(
 # Query-driven hub & pair pruning safeguards
 MAX_HUBS_PER_MODE = max(8, int(os.getenv("MAX_HUBS_PER_MODE", "8")))
 MAX_RAIL_PAIRS = max(6, int(os.getenv("MAX_RAIL_PAIRS", "6")))
-MAX_FLIGHT_PAIRS = int(os.getenv("MAX_FLIGHT_PAIRS", "2"))
+MIN_RAIL_RESULTS = max(6, int(os.getenv("MIN_RAIL_RESULTS", "6")))
+# Conserve flight API credits by querying only the top 1 best airport corridor per search
+MAX_FLIGHT_PAIRS = int(os.getenv("MAX_FLIGHT_PAIRS", "1"))
 MAX_CORRIDOR_DETOUR_RATIO = 1.45
 
 # Pro tier (1000 req/min): no client-side per-minute throttling; cap candidate trains at 20
@@ -75,8 +77,8 @@ HUB_BUFFER_MINUTES: dict[TransportMode, int] = {
 
 # Scoring weights (lower composite score = better route)
 PREFERENCE_WEIGHTS: dict[PreferenceMode, dict[str, float]] = {
-    "balanced": {"cost": 0.40, "time": 0.35, "waitlist": 0.25},
-    "cheapest": {"cost": 0.70, "time": 0.15, "waitlist": 0.15},
+    "balanced": {"cost": 0.35, "time": 0.35, "waitlist": 0.30},
+    "cheapest": {"cost": 0.60, "time": 0.15, "waitlist": 0.25},
     "fastest": {"cost": 0.15, "time": 0.65, "waitlist": 0.20},
     "reliable": {"cost": 0.25, "time": 0.20, "waitlist": 0.55},
 }

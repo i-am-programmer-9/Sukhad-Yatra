@@ -1,9 +1,8 @@
-"""Hub and city directory providers backed by CSV data (with live API stub)."""
+"""Hub and city directory providers backed by CSV data."""
 
 from __future__ import annotations
 
 import csv
-import os
 from pathlib import Path
 from typing import Protocol
 
@@ -112,23 +111,3 @@ class CSVHubProvider:
         raise ValueError(
             f"Unknown city {query!r}. Use --list-cities to see supported Indian cities."
         )
-
-
-class AmadeusHubDiscoveryProvider:
-    """Stub showing where Amadeus Airport Nearest Relevant API can augment CSV hubs."""
-
-    def __init__(self, csv_fallback: CSVHubProvider | None = None) -> None:
-        self.csv_fallback = csv_fallback or CSVHubProvider()
-        self.client_id = os.getenv("AMADEUS_CLIENT_ID", "")
-
-    def load_cities(self) -> list[CityLocation]:
-        """Delegate city lookup to CSV gazetteer."""
-        return self.csv_fallback.load_cities()
-
-    def load_hubs(self) -> list[Hub]:
-        """Return CSV hubs; live airport discovery can merge /v1/reference-data/locations/airports."""
-        return self.csv_fallback.load_hubs()
-
-    def resolve_city(self, query: str) -> CityLocation:
-        """Delegate city resolution to CSV gazetteer."""
-        return self.csv_fallback.resolve_city(query)

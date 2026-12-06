@@ -331,8 +331,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--mode",
         choices=["all", "rail", "flight"],
-        default="all",
-        help="Filter by transit mode (default: all)",
+        default="rail",
+        help="Filter by transit mode (default: rail)",
     )
     parser.add_argument(
         "--max-budget",

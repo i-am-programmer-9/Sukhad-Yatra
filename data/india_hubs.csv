@@ -109,6 +109,52 @@ TPJ,Tiruchirappalli Junction,Tiruchirappalli,Tamil Nadu,rail,major,10.7947,78.68
 ERS,Ernakulam Junction,Kochi,Kerala,rail,major,9.9693,76.2908
 TCR,Thrissur Railway Station,Thrissur,Kerala,rail,junction,10.5150,76.2082
 TVC,Thiruvananthapuram Central,Thiruvananthapuram,Kerala,rail,major,8.4872,76.9525
+MTC,Meerut City Junction,Meerut,Uttar Pradesh,rail,major,28.9776,77.6751
+MUT,Meerut Cantt,Meerut,Uttar Pradesh,rail,junction,29.0160,77.6869
+ALJN,Aligarh Junction,Aligarh,Uttar Pradesh,rail,major,27.8896,78.0746
+AMH,Azamgarh Railway Station,Azamgarh,Uttar Pradesh,rail,major,26.0386,83.1606
+MAU,Mau Junction,Mau,Uttar Pradesh,rail,junction,25.9395,83.5643
+KGM,Kathgodam Railway Station,Haldwani,Uttarakhand,rail,major,29.2666,79.5463
+HDW,Haldwani Railway Station,Haldwani,Uttarakhand,rail,regional,29.2151,79.5337
+DBG,Darbhanga Junction,Darbhanga,Bihar,rail,major,26.1571,85.9076
+BGP,Bhagalpur Junction,Bhagalpur,Bihar,rail,major,25.2419,86.9768
+BKSC,Bokaro Steel City,Bokaro,Jharkhand,rail,major,23.6566,86.0850
+HSR,Hisar Junction,Hisar,Haryana,rail,major,29.1523,75.7243
+KUN,Karnal Railway Station,Karnal,Haryana,rail,junction,29.6946,76.9698
+BTI,Bathinda Junction,Bathinda,Punjab,rail,major,30.2095,74.9321
+PTK,Pathankot Junction,Pathankot,Punjab,rail,junction,32.2718,75.6444
+PTKC,Pathankot Cantt,Pathankot,Punjab,rail,major,32.2593,75.6360
+BKN,Bikaner Junction,Bikaner,Rajasthan,rail,major,28.0141,73.3166
+AWR,Alwar Junction,Alwar,Rajasthan,rail,junction,27.5593,76.6213
+BHUJ,Bhuj Railway Station,Bhuj,Gujarat,rail,major,23.2660,69.6778
+GIMB,Gandhidham BG,Gandhidham,Gujarat,rail,major,23.0691,70.1478
+JAM,Jamnagar Railway Station,Jamnagar,Gujarat,rail,major,22.4940,70.0539
+BVC,Bhavnagar Terminus,Bhavnagar,Gujarat,rail,major,21.7817,72.1411
+STA,Satna Junction,Satna,Madhya Pradesh,rail,major,24.5686,80.8277
+REWA,Rewa Railway Station,Rewa,Madhya Pradesh,rail,regional,24.5371,81.2506
+BIA,Bhilai Railway Station,Bhilai,Chhattisgarh,rail,junction,21.2026,81.4217
+BPHB,Bhilai Power House,Bhilai,Chhattisgarh,rail,major,21.2081,81.3759
+DURG,Durg Junction,Bhilai,Chhattisgarh,rail,major,21.2003,81.2918
+AWB,Aurangabad Railway Station,Chhatrapati Sambhajinagar,Maharashtra,rail,major,19.8593,75.3106
+SUR,Solapur Junction,Solapur,Maharashtra,rail,major,17.6645,75.8934
+KOP,Kolhapur CSMT,Kolhapur,Maharashtra,rail,major,16.7026,74.2377
+MAO,Madgaon Junction,Goa,Goa,rail,major,15.2679,73.9707
+ROU,Rourkela Junction,Rourkela,Odisha,rail,major,22.2284,84.8631
+SBP,Sambalpur Junction,Sambalpur,Odisha,rail,major,21.4831,83.9603
+DGR,Durgapur Railway Station,Durgapur,West Bengal,rail,major,23.4950,87.2979
+ASN,Asansol Junction,Asansol,West Bengal,rail,major,23.6914,86.9752
+AGTL,Agartala Railway Station,Agartala,Tripura,rail,major,23.7924,91.2785
+DBRG,Dibrugarh Railway Station,Dibrugarh,Assam,rail,major,27.4636,94.9353
+WL,Warangal Railway Station,Warangal,Telangana,rail,major,17.9725,79.6049
+GNT,Guntur Junction,Guntur,Andhra Pradesh,rail,major,16.3008,80.4420
+RJY,Rajahmundry Railway Station,Rajahmundry,Andhra Pradesh,rail,major,16.9842,81.7839
+UBL,Hubballi Junction,Hubballi,Karnataka,rail,major,15.3503,75.1481
+BGM,Belagavi Railway Station,Belagavi,Karnataka,rail,major,15.8492,74.5096
+SA,Salem Junction,Salem,Tamil Nadu,rail,major,11.6717,78.1134
+ED,Erode Junction,Erode,Tamil Nadu,rail,major,11.3277,77.7259
+CLT,Kozhikode Railway Station,Kozhikode,Kerala,rail,major,11.2462,75.7804
+CAN,Kannur Railway Station,Kannur,Kerala,rail,major,11.8707,75.3683
+QLN,Kollam Junction,Kollam,Kerala,rail,major,8.8866,76.5968
 IXC,Chandigarh International Airport,Chandigarh,Chandigarh,flight,airport,30.6735,76.7885
 ATQ,Sri Guru Ram Dass Jee International Airport,Amritsar,Punjab,flight,airport,31.7096,74.7973
 LUH,Sahnewal Airport,Ludhiana,Punjab,flight,airport,30.8547,75.9526
@@ -157,3 +203,19 @@ CJB,Coimbatore International Airport,Coimbatore,Tamil Nadu,flight,airport,11.030
 IXM,Madurai Airport,Madurai,Tamil Nadu,flight,airport,9.8345,78.0934
 COK,Cochin International Airport,Kochi,Kerala,flight,airport,10.1520,76.4019
 TRV,Thiruvananthapuram International Airport,Thiruvananthapuram,Kerala,flight,airport,8.4821,76.9201
+DBR,Darbhanga Airport,Darbhanga,Bihar,flight,airport,26.1942,85.9182
+BKB,Bikaner Airport,Bikaner,Rajasthan,flight,airport,28.0706,73.2070
+BHJ,Bhuj Airport,Bhuj,Gujarat,flight,airport,23.2878,69.6702
+JGA,Jamnagar Airport,Jamnagar,Gujarat,flight,airport,22.4655,70.0126
+BHU,Bhavnagar Airport,Bhavnagar,Gujarat,flight,airport,21.7522,72.1852
+IXU,Aurangabad Airport,Chhatrapati Sambhajinagar,Maharashtra,flight,airport,19.8627,75.3981
+GOI,Goa Dabolim International Airport,Goa,Goa,flight,airport,15.3808,73.8314
+IXA,Maharaja Bir Bikram Airport,Agartala,Tripura,flight,airport,23.8870,91.2404
+DIB,Dibrugarh Airport,Dibrugarh,Assam,flight,airport,27.4839,95.0169
+TIR,Tirupati Airport,Tirupati,Andhra Pradesh,flight,airport,13.6325,79.5433
+RJA,Rajahmundry Airport,Rajahmundry,Andhra Pradesh,flight,airport,17.1104,81.8182
+HBX,Hubballi Airport,Hubballi,Karnataka,flight,airport,15.3617,75.0849
+IXG,Belagavi Airport,Belagavi,Karnataka,flight,airport,15.8593,74.6183
+TRZ,Tiruchirappalli International Airport,Tiruchirappalli,Tamil Nadu,flight,airport,10.7654,78.7097
+CCJ,Calicut International Airport,Kozhikode,Kerala,flight,airport,11.1368,75.9553
+CNN,Kannur International Airport,Kannur,Kerala,flight,airport,11.9186,75.5472
