@@ -13,7 +13,6 @@ from gui import (
     format_route_breakdown,
     format_route_row,
     parse_class_choice,
-    run_progressive_search,
     status_tag_for,
 )
 from main import parse_travel_date_input
@@ -1000,11 +999,27 @@ def test_kanpur_includes_govindpuri_and_anwarganj_like_delhi_terminals() -> None
         (kota.latitude, kota.longitude),
         kanpur_hubs,
         kota_hubs,
-        max_rail_pairs=3,
+        max_rail_pairs=4,
     )
     kanpur_rail_origins = [o.code for o, _ in kanpur_pairs if o.mode == "rail"]
-    assert set(kanpur_rail_origins) == {"GOY", "CNB", "CPA"}
-    assert kanpur_rail_origins[-1] == "CPA"  # major CNB & GOY prioritized ahead of junction CPA
+    assert kanpur_rail_origins[:2] in (["CNB", "GOY"], ["GOY", "CNB"])
+    assert "ON" in kanpur_rail_origins  # ON has direct Kota trains ahead of CPA (0 Kota trains)
+
+    # Kanpur -> Ropar prioritizes connected Chandigarh/Ambala/RPAR hubs rather than repeating empty RPAR pairs
+    ropar = provider.resolve_city("Ropar")
+    ropar_hubs, _ = filter_hubs_within_radius(
+        (ropar.latitude, ropar.longitude), hubs, 80.0, side="destination"
+    )
+    k2r_pairs = select_candidate_hub_pairs(
+        (kanpur.latitude, kanpur.longitude),
+        (ropar.latitude, ropar.longitude),
+        kanpur_hubs,
+        ropar_hubs,
+        max_rail_pairs=6,
+    )
+    k2r_dests = {d.code for _, d in k2r_pairs if d.mode == "rail"}
+    assert "CDG" in k2r_dests
+    assert len(k2r_dests) >= 2
 
     # Same home-city diversity applies to Delhi terminals (NDLS, NZM, ANVT)
     delhi_hubs, _ = filter_hubs_within_radius(
@@ -1117,18 +1132,33 @@ def test_class_selector_top_2_and_strict_single_class_filtering(
 def test_waitlist_and_regret_filter_removes_unviable_options(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Routes with REGRET, GNWL>40, RLWL>=20, PQWL>=15, TQWL>=10 are filtered out."""
+    """Routes with REGRET, GNWL>60, RLWL>=30, PQWL>=23, TQWL>=15 (+50% caps) are filtered."""
     assert is_viable_availability(AvailabilityStatus.regret()) is False
     assert is_viable_availability(AvailabilityStatus.available(12)) is True
     assert is_viable_availability(AvailabilityStatus.rac(8)) is True
-    assert is_viable_availability(AvailabilityStatus.waitlist(40, "GNWL")) is True
-    assert is_viable_availability(AvailabilityStatus.waitlist(41, "GNWL")) is False
-    assert is_viable_availability(AvailabilityStatus.waitlist(19, "RLWL")) is True
-    assert is_viable_availability(AvailabilityStatus.waitlist(20, "RLWL")) is False
-    assert is_viable_availability(AvailabilityStatus.waitlist(14, "PQWL")) is True
-    assert is_viable_availability(AvailabilityStatus.waitlist(15, "PQWL")) is False
-    assert is_viable_availability(AvailabilityStatus.waitlist(9, "TQWL")) is True
-    assert is_viable_availability(AvailabilityStatus.waitlist(10, "TQWL")) is False
+    assert is_viable_availability(AvailabilityStatus.waitlist(60, "GNWL")) is True
+    assert is_viable_availability(AvailabilityStatus.waitlist(61, "GNWL")) is False
+    assert is_viable_availability(AvailabilityStatus.waitlist(29, "RLWL")) is True
+    assert is_viable_availability(AvailabilityStatus.waitlist(30, "RLWL")) is False
+    assert is_viable_availability(AvailabilityStatus.waitlist(22, "PQWL")) is True
+    assert is_viable_availability(AvailabilityStatus.waitlist(23, "PQWL")) is False
+    assert is_viable_availability(AvailabilityStatus.waitlist(14, "TQWL")) is True
+    assert is_viable_availability(AvailabilityStatus.waitlist(15, "TQWL")) is False
+
+    # Compound strings from irctc.dev ('REGRET/RLWL 13' -> RLWL 13, 'PQWL13/WL7' -> PQWL 7)
+    from providers.trains import parse_irctc_availability
+
+    parsed_compound_rlwl = parse_irctc_availability("REGRET/RLWL 13")
+    assert parsed_compound_rlwl.status_type == "RLWL"
+    assert parsed_compound_rlwl.waitlist_number == 13
+    assert is_viable_availability(parsed_compound_rlwl) is True
+
+    parsed_pqwl7 = parse_irctc_availability("PQWL13/WL7")
+    assert parsed_pqwl7.status_type == "PQWL"
+    assert parsed_pqwl7.waitlist_number == 7
+    assert is_viable_availability(parsed_pqwl7) is True
+
+    assert parse_irctc_availability("REGRET/WL").status_type == "REGRET"
 
     monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
     monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
@@ -1136,11 +1166,11 @@ def test_waitlist_and_regret_filter_removes_unviable_options(
 
     statuses_by_train = {
         "10001": "REGRET",
-        "10002": "GNWL45/WL41",
-        "10003": "RLWL 20",
-        "10004": "GNWL28/WL25",  # GNWL 25 <= 40 -> kept
-        "10005": "RLWL 18",      # RLWL 18 < 20 -> kept
-        "10006": "AVAILABLE-0012",
+        "10002": "GNWL65/WL61",  # GNWL 61 > 60 -> removed
+        "10003": "RLWL 30",      # RLWL 30 >= 30 -> removed
+        "10004": "GNWL60/WL55",  # GNWL 55 <= 60 -> kept
+        "10005": "PQWL13/WL7",   # PQWL 7 < 23 -> kept
+        "10006": "REGRET/RLWL 13",  # RLWL 13 < 30 -> kept
     }
 
     def fake_irctc_dev(url: str, _headers: dict[str, str], _timeout: float) -> dict:
@@ -1194,15 +1224,13 @@ def test_waitlist_and_regret_filter_removes_unviable_options(
     mem_cache.close()
 
 
-def test_progressive_search_continues_across_minutes_until_10_visible_trains(
+def test_pro_tier_has_no_rate_limit_caps_at_20_trains_and_filters_wl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """GUI auto-continue keeps running across cooldown minutes until >= 10 viable trains show."""
+    """Default Pro mode enforces 0 per-minute rate limits, checks up to 20 trains immediately, and filters."""
     monkeypatch.delenv("AMADEUS_CLIENT_ID", raising=False)
     monkeypatch.delenv("AMADEUS_CLIENT_SECRET", raising=False)
 
-    # Create 15 real CNB->KOTA trains (first 6 filtered REGRET -> only 4 shown after batch 1,
-    # then batch 2+3 reach >=10 viable trains across cooldown sleeps)
     train_catalog = [
         {
             "trainNo": f"200{idx:02d}",
@@ -1214,18 +1242,21 @@ def test_progressive_search_continues_across_minutes_until_10_visible_trains(
             "durationMin": 480 + idx,
             "classes": ["3A"],
         }
-        for idx in range(18)
+        for idx in range(25)
     ]
+    avail_calls = 0
 
     def fake_http(url: str, _headers: dict[str, str], _timeout: float) -> dict:
+        nonlocal avail_calls
         if "/api/v1/trains/search" in url:
             if "from=CNB" in url and "to=KOTA" in url:
                 return {"success": True, "data": train_catalog}
             return {"success": True, "data": []}
         if "/availability" in url:
+            avail_calls += 1
             tid = url.split("/trains/")[1].split("/")[0]
             num = int(tid) - 20000
-            status = "REGRET" if num < 5 else "AVAILABLE-0010"
+            status = "REGRET" if num < 3 else "AVAILABLE-0010"
             return {
                 "success": True,
                 "availability": [{"date": "2026-12-25", "status": status}],
@@ -1234,51 +1265,86 @@ def test_progressive_search_continues_across_minutes_until_10_visible_trains(
 
     mem_cache = DiskResponseCache(":memory:")
     live_trains = IrctcDevTrainProvider(
-        api_key="irctc-dev-key",
-        max_trains_per_pair=20,
+        api_key="pro-key",
+        max_trains_per_pair=25,
         max_classes_per_train=1,
-        max_trains_total=60,
-        requests_per_minute=10,
+        max_trains_total=20,
         cache=mem_cache,
         request_fn=fake_http,
     )
+    assert live_trains.requests_per_minute == 0
 
-    batches_seen: list[int] = []
-    waits_seen: list[int] = []
-
-    def fake_sleep(_sec: float) -> None:
-        # Advance the rate_log timestamps past the 62s window as if 1 minute passed
-        with mem_cache._lock:
-            mem_cache._conn.execute("DELETE FROM rate_log")
-            mem_cache._conn.commit()
-        waits_seen.append(1)
-
-    pref_classes, max_cls, strict_cls = parse_class_choice("Auto (1/train)")
-    final_res = run_progressive_search(
-        optimize_fn=lambda pairs, max_trains: optimize_routes(
-            origin_city="Kanpur",
-            destination_city="Kota",
-            travel_date=date(2026, 12, 25),
-            max_rail_pairs=pairs,
-            max_trains_total=max_trains,
-            pace_rate_limit=False,
-            preferred_classes=pref_classes,
-            max_classes_per_train=max_cls,
-            strict_classes=strict_cls,
-            train_provider=live_trains,
-            flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
-            reference_date=date(2026, 12, 6),
-        ),
-        auto_continue=True,
-        use_mock=False,
-        mode_filter="rail",
-        on_result=lambda r: batches_seen.append(len(r.routes)),
-        sleep_fn=fake_sleep,
+    res = optimize_routes(
+        origin_city="Kanpur",
+        destination_city="Kota",
+        travel_date=date(2026, 12, 25),
+        max_trains_total=20,
+        train_provider=live_trains,
+        flight_provider=AmadeusFlightProvider(client_id="", client_secret=""),
+        reference_date=date(2026, 12, 6),
     )
 
-    # Batch 1: 3 search + 7 avail (5 REGRET filtered, 2 viable) -> <10, waits & runs batch 2 (adds 10 more)!
-    assert len(batches_seen) >= 2
-    assert batches_seen[0] < 10
-    assert len(final_res.routes) >= 10
-    assert waits_seen  # waited between 10-rpm batches automatically
+    assert avail_calls == 20  # capped at 20 trains, checked in one pass with no per-minute limit
+    assert res.deferred_rail_checks == 0
+    assert res.retry_after_seconds == 0
+    assert len(res.routes) == 17  # 3 REGRET filtered out
+    assert any("Filtered out 3 unviable option(s)" in w for w in res.warnings)
     mem_cache.close()
+
+
+def test_sabarmati_bg_supported_and_yards_legacy_codes_cleaned() -> None:
+    """Sabarmati BG (SBIB) resolves cleanly; railways.db has no yards/cabins or legacy station codes."""
+    import sqlite3
+
+    provider = CSVHubProvider()
+    sbib_city = provider.resolve_city("Sabarmati BG")
+    assert sbib_city.name == "Sabarmati"
+    kanpur = provider.resolve_city("Kanpur")
+    hubs = provider.load_hubs()
+    assert any(h.code == "SBIB" and h.tier == "major" for h in hubs)
+    assert any(h.code == "MMCT" and h.city == "Mumbai" for h in hubs)
+
+    orig_hubs, _ = filter_hubs_within_radius(
+        (sbib_city.latitude, sbib_city.longitude), hubs, 80.0, side="origin"
+    )
+    dest_hubs, _ = filter_hubs_within_radius(
+        (kanpur.latitude, kanpur.longitude), hubs, 80.0, side="destination"
+    )
+    pairs = select_candidate_hub_pairs(
+        (sbib_city.latitude, sbib_city.longitude),
+        (kanpur.latitude, kanpur.longitude),
+        orig_hubs,
+        dest_hubs,
+        max_rail_pairs=4,
+    )
+    pair_codes = {(o.code, d.code) for o, d in pairs if o.mode == "rail"}
+    assert ("SBIB", "GOY") in pair_codes
+    assert ("SBIB", "CNB") in pair_codes
+
+    db = sqlite3.connect("data/railways.db")
+    try:
+        # Yards, cabins, goods sheds, and 0-stop ghost stations are removed
+        facility_cnt = db.execute(
+            """
+            SELECT COUNT(*) FROM stations
+            WHERE UPPER(name) LIKE '%CABIN%'
+               OR UPPER(name) LIKE '%YARD%'
+               OR UPPER(name) LIKE '%SIDING%'
+               OR UPPER(name) LIKE '%GOODS%'
+               OR UPPER(name) LIKE '%WORKSHOP%'
+               OR UPPER(name) LIKE '%BLOCK HUT%'
+            """
+        ).fetchone()[0]
+        assert facility_cnt == 0
+        empty_cnt = db.execute(
+            "SELECT COUNT(*) FROM stations s WHERE NOT EXISTS (SELECT 1 FROM stops st WHERE st.station_code=s.code)"
+        ).fetchone()[0]
+        assert empty_cnt == 0
+
+        # Legacy codes upgraded to modern active codes
+        for old_code in ("SBI", "SBT", "ADIJ", "JHS", "ALD", "MGS", "HBJ", "FD", "CSTM", "BCT", "MUV"):
+            assert db.execute("SELECT 1 FROM stations WHERE code = ?", (old_code,)).fetchone() is None
+        for new_code in ("SBIB", "VGLJ", "PRYJ", "DDU", "RKMP", "AYC", "CSMT", "MMCT", "BSBS"):
+            assert db.execute("SELECT 1 FROM stations WHERE code = ?", (new_code,)).fetchone() is not None
+    finally:
+        db.close()

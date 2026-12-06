@@ -714,10 +714,7 @@ def parse_irctc_availability(
             return AvailabilityStatus.available(available_seats)
         return AvailabilityStatus.regret()
 
-    if "REGRET" in text or "NOT AVAILABLE" in text or "CANCELLED" in text:
-        return AvailabilityStatus.regret()
-
-    # Check if a compound status like 'GNWL24/WL10' or 'RLWL 14/RAC 3' carries a quota prefix
+    # Check if a compound status like 'GNWL24/WL10' or 'REGRET/RLWL 13' carries a quota prefix
     quota_prefix: str | None = None
     for q in ("GNWL", "RLWL", "PQWL", "TQWL"):
         if q in text:
@@ -725,6 +722,14 @@ def parse_irctc_availability(
             break
 
     effective = text.split("/")[-1].strip() if "/" in text else text
+
+    if (
+        "REGRET" in effective
+        or "NOT AVAILABLE" in effective
+        or "CANCELLED" in effective
+        or ("REGRET" in text and not _NUMBER_RE.search(effective))
+    ):
+        return AvailabilityStatus.regret()
 
     if "AVAILABLE" in effective or "CURR_AVBL" in effective or re.search(r"\bAVL\b", effective):
         seats = (
@@ -856,7 +861,7 @@ class IrctcDevTrainProvider:
         fetch_live_fares: bool | None = None,
         use_local_catalog: bool | None = None,
         timeout_seconds: float = 15.0,
-        max_workers: int = 1,
+        max_workers: int | None = None,
         catalog: LocalRailwayCatalog | None = None,
         cache: DiskResponseCache | None = None,
         request_fn: RequestFn | None = None,
@@ -910,7 +915,10 @@ class IrctcDevTrainProvider:
                 "on",
             }
         self.timeout_seconds = timeout_seconds
-        self.max_workers = max(1, max_workers)
+        if max_workers is not None:
+            self.max_workers = max(1, max_workers)
+        else:
+            self.max_workers = 4 if (self.requests_per_minute <= 0 and request_fn is None) else 1
         if use_local_catalog is not None:
             self.use_local_catalog = use_local_catalog
         elif catalog is not None:
@@ -1402,6 +1410,27 @@ class IrctcDevTrainProvider:
         results: list[tuple[Hub, Hub, TransitLeg]] = []
         deferred = 0
         retry_after = 0
+
+        if self.max_workers > 1 and self.requests_per_minute <= 0 and len(capped_tasks) > 1:
+            def _run_task(
+                task: tuple[Hub, Hub, dict[str, Any], float | None],
+            ) -> list[tuple[Hub, Hub, TransitLeg]]:
+                o_h, d_h, tr, m_fare = task
+                legs = self._build_train_class_legs(
+                    tr,
+                    travel_date,
+                    preferred_classes=preferred_classes,
+                    max_transit_fare_inr=m_fare,
+                    pace_rate_limit=False,
+                    max_classes=max_classes,
+                    strict_classes=strict_classes,
+                )
+                return [(o_h, d_h, lg) for lg in legs]
+
+            with ThreadPoolExecutor(max_workers=min(self.max_workers, len(capped_tasks))) as pool:
+                for chunk in pool.map(_run_task, capped_tasks):
+                    results.extend(chunk)
+            return (results, 0, 0)
 
         for idx, (o_hub, d_hub, train, max_fare) in enumerate(capped_tasks):
             try:

@@ -36,6 +36,7 @@ AY,Ayodhya Dham Junction,Ayodhya,Uttar Pradesh,rail,major,26.7918,82.2015
 SLN,Sultanpur Junction,Sultanpur,Uttar Pradesh,rail,junction,26.2623,82.0672
 GKP,Gorakhpur Junction,Gorakhpur,Uttar Pradesh,rail,major,26.7595,83.3812
 BSB,Varanasi Junction,Varanasi,Uttar Pradesh,rail,major,25.3269,82.9862
+BSBS,Banaras,Varanasi,Uttar Pradesh,rail,major,25.3081,82.9718
 DDU,Pt. DD Upadhyaya Junction,Mughalsarai,Uttar Pradesh,rail,major,25.2801,83.1190
 PRYJ,Prayagraj Junction,Prayagraj,Uttar Pradesh,rail,major,25.4450,81.8299
 AGC,Agra Cantt,Agra,Uttar Pradesh,rail,major,27.1583,77.9897
@@ -75,13 +76,15 @@ BSP,Bilaspur Junction,Bilaspur,Chhattisgarh,rail,major,22.0628,82.1642
 NGP,Nagpur Junction,Nagpur,Maharashtra,rail,major,21.1523,79.0886
 CSMT,Chhatrapati Shivaji Maharaj Terminus,Mumbai,Maharashtra,rail,major,18.9398,72.8355
 LTT,Lokmanya Tilak Terminus,Mumbai,Maharashtra,rail,major,19.0695,72.8919
-BCT,Mumbai Central,Mumbai,Maharashtra,rail,major,18.9690,72.8193
+MMCT,Mumbai Central,Mumbai,Maharashtra,rail,major,18.9690,72.8193
+BDTS,Bandra Terminus,Mumbai,Maharashtra,rail,major,19.0626,72.8402
 TNA,Thane Railway Station,Thane,Maharashtra,rail,junction,19.1860,72.9759
 KYN,Kalyan Junction,Kalyan,Maharashtra,rail,junction,19.2353,73.1306
 PUNE,Pune Junction,Pune,Maharashtra,rail,major,18.5289,73.8744
 LNL,Lonavala Railway Station,Lonavala,Maharashtra,rail,regional,18.7484,73.4094
 NK,Nashik Road,Nashik,Maharashtra,rail,major,19.9467,73.8419
 ADI,Ahmedabad Junction,Ahmedabad,Gujarat,rail,major,23.0264,72.6009
+SBIB,Sabarmati BG,Ahmedabad,Gujarat,rail,major,23.0730,72.5872
 BRC,Vadodara Junction,Vadodara,Gujarat,rail,major,22.3106,73.1809
 ST,Surat Railway Station,Surat,Gujarat,rail,major,21.2049,72.8409
 RJT,Rajkot Junction,Rajkot,Gujarat,rail,major,22.3075,70.8087
@@ -94,6 +97,7 @@ TPTY,Tirupati Railway Station,Tirupati,Andhra Pradesh,rail,major,13.6285,79.4201
 SBC,KSR Bengaluru City,Bengaluru,Karnataka,rail,major,12.9781,77.5697
 YPR,Yesvantpur Junction,Bengaluru,Karnataka,rail,major,13.0238,77.5504
 KJM,Krishnarajapuram,Bengaluru,Karnataka,rail,junction,13.0001,77.6746
+SMVB,Sir M. Visvesvaraya Terminal,Bengaluru,Karnataka,rail,major,13.0057,77.6562
 MYS,Mysuru Junction,Mysuru,Karnataka,rail,major,12.3156,76.6458
 MAJN,Mangaluru Junction,Mangaluru,Karnataka,rail,major,12.8712,74.8850
 MAS,Puratchi Thalaivar Dr. MGR Chennai Central,Chennai,Tamil Nadu,rail,major,13.0827,80.2750

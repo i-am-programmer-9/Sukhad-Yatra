@@ -212,3 +212,41 @@ class LocalRailwayCatalog:
         if max_results > 0:
             return results[:max_results]
         return results
+
+    def pair_train_counts(
+        self,
+        origin_codes: list[str],
+        dest_codes: list[str],
+    ) -> dict[tuple[str, str], int]:
+        """Count known direct trains between origin and destination stations in railways.db."""
+        o_list = sorted({c.strip().upper() for c in origin_codes if c.strip()})
+        d_list = sorted({c.strip().upper() for c in dest_codes if c.strip()})
+        if not self.is_available() or not o_list or not d_list:
+            return {}
+        o_ph = ",".join("?" * len(o_list))
+        d_ph = ",".join("?" * len(d_list))
+        query = f"""
+            SELECT a.station_code, b.station_code, COUNT(DISTINCT a.train_number)
+            FROM stops a
+            JOIN stops b
+              ON a.train_number = b.train_number
+             AND a.sequence < b.sequence
+            WHERE a.station_code IN ({o_ph})
+              AND b.station_code IN ({d_ph})
+            GROUP BY a.station_code, b.station_code
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, (*o_list, *d_list)).fetchall()
+        return {(str(r[0]), str(r[1])): int(r[2]) for r in rows}
+
+
+def get_catalog_pair_counts(
+    origin_codes: list[str],
+    dest_codes: list[str],
+    db_path: Path = RAILWAYS_DB_PATH,
+) -> dict[tuple[str, str], int]:
+    """Return known (origin, dest) direct train counts if railways.db is present."""
+    catalog = LocalRailwayCatalog(db_path=db_path)
+    if not catalog.is_available():
+        return {}
+    return catalog.pair_train_counts(origin_codes, dest_codes)

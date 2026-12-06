@@ -43,6 +43,7 @@ from providers import (
     get_taxi_provider,
     get_train_provider,
 )
+from providers.railway_db import get_catalog_pair_counts
 
 WL_QUOTA_MULTIPLIERS: dict[str, float] = {
     "GNWL": 1.00,
@@ -125,8 +126,9 @@ def _pair_priority_score(
     direct_km: float,
     inter_hub_km: float,
     preference: PreferenceMode,
+    catalog_count: int | None = None,
 ) -> float:
-    """Estimate corridor quality from geometry & hub tier before making any API call."""
+    """Estimate corridor quality from geometry, hub tier, and optional DB connectivity."""
     o_dist = o_hub.distance_from_origin_km or 0.0
     d_dist = d_hub.distance_from_destination_km or 0.0
     d_penalty = d_dist if d_dist <= 15.0 else d_dist * 1.8
@@ -146,14 +148,20 @@ def _pair_priority_score(
     )
 
     local_weight = 1.45 if preference == "fastest" else 1.0
-    return local_overhead * local_weight + detour_km * 1.2 + o_tier + d_tier
+    score = local_overhead * local_weight + detour_km * 1.2 + o_tier + d_tier
+    if catalog_count is not None:
+        if catalog_count > 0:
+            score -= min(24.0, catalog_count * 2.0)
+        else:
+            score += 60.0
+    return score
 
 
 def _pick_diverse_top_pairs(
     scored_pairs: list[tuple[float, Hub, Hub]],
     limit: int,
 ) -> list[tuple[Hub, Hub]]:
-    """Select up to `limit` best pairs; include distinct home-city terminals (e.g. CNB/GOY/CPA, NDLS/NZM/ANVT)."""
+    """Select up to `limit` best pairs; cover distinct origins and avoid repeating non-major dests."""
     if limit <= 0 or not scored_pairs:
         return []
 
@@ -161,13 +169,22 @@ def _pick_diverse_top_pairs(
     chosen: list[tuple[Hub, Hub]] = []
     overflow: list[tuple[Hub, Hub]] = []
     seen_origin_keys: set[str] = set()
+    non_major_dest_used: set[str] = set()
 
     for _, o_hub, d_hub in scored_pairs:
         o_dist = o_hub.distance_from_origin_km if o_hub.distance_from_origin_km is not None else 999.0
-        # Allow multiple terminals inside the same home city (<=15km), while diversifying distant cities
         o_key = f"station:{o_hub.code}" if o_dist <= 15.0 else f"city:{o_hub.city.lower()}"
-        if o_key not in seen_origin_keys:
+        d_dist = (
+            d_hub.distance_from_destination_km
+            if d_hub.distance_from_destination_km is not None
+            else 999.0
+        )
+        # Do not let multiple origins target the same distant non-major station in Pass 1
+        non_major_repeat = d_hub.tier != "major" and d_dist > 15.0 and d_hub.code in non_major_dest_used
+        if o_key not in seen_origin_keys and not non_major_repeat:
             seen_origin_keys.add(o_key)
+            if d_hub.tier != "major":
+                non_major_dest_used.add(d_hub.code)
             chosen.append((o_hub, d_hub))
             if len(chosen) >= limit:
                 return chosen
@@ -201,6 +218,15 @@ def select_candidate_hub_pairs(
     rail_scored: list[tuple[float, Hub, Hub]] = []
     flight_scored: list[tuple[float, Hub, Hub]] = []
 
+    rail_counts = (
+        get_catalog_pair_counts(
+            [h.code for h in capped_origins if h.mode == "rail"],
+            [h.code for h in capped_dests if h.mode == "rail"],
+        )
+        if trains_within_window and mode_filter != "flight"
+        else {}
+    )
+
     for o_hub in capped_origins:
         if mode_filter is not None and o_hub.mode != mode_filter:
             continue
@@ -226,8 +252,18 @@ def select_candidate_hub_pairs(
                 if total_path_km > (direct_km * MAX_CORRIDOR_DETOUR_RATIO + 60.0):
                     continue
 
+            cat_count = (
+                rail_counts.get((o_hub.code, d_hub.code), 0)
+                if (o_hub.mode == "rail" and rail_counts)
+                else None
+            )
             rank_score = _pair_priority_score(
-                o_hub, d_hub, direct_km, inter_hub_km, preference
+                o_hub,
+                d_hub,
+                direct_km,
+                inter_hub_km,
+                preference,
+                catalog_count=cat_count,
             )
             if o_hub.mode == "rail":
                 rail_scored.append((rank_score, o_hub, d_hub))
@@ -243,22 +279,22 @@ def select_candidate_hub_pairs(
 
 
 def is_viable_availability(availability: AvailabilityStatus) -> bool:
-    """Return True if status is bookable and within realistic WL caps.
+    """Return True if status is bookable and within WL caps (+50% thresholds).
 
-    Excludes REGRET, GNWL/WL > 40, RLWL >= 20, PQWL >= 15, and TQWL >= 10.
+    Excludes REGRET, GNWL/WL > 60, RLWL >= 30, PQWL >= 23, and TQWL >= 15.
     """
     status = availability.status_type
     if status == "REGRET":
         return False
     wl = availability.waitlist_number
     if status in {"GNWL", "WL"}:
-        return wl <= 40
+        return wl <= 60
     if status == "RLWL":
-        return wl < 20
+        return wl < 30
     if status == "PQWL":
-        return wl < 15
+        return wl < 23
     if status == "TQWL":
-        return wl < 10
+        return wl < 15
     return True
 
 
@@ -671,7 +707,7 @@ def optimize_routes(
 
     if filtered_unviable > 0:
         warnings.append(
-            f"Filtered out {filtered_unviable} unviable option(s) (REGRET or GNWL>40 / RLWL>=20 / PQWL>=15 / TQWL>=10)."
+            f"Filtered out {filtered_unviable} unviable option(s) (REGRET or GNWL>60 / RLWL>=30 / PQWL>=23 / TQWL>=15)."
         )
 
     if pair_errors:

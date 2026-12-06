@@ -13,6 +13,50 @@ DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "railways.db"
 _WEEKDAY_KEYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
 _UNRESERVED_TYPES = {"pass", "demu", "memu", "emu", "dmu", "mmts", "toy", "suburban"}
 
+LEGACY_STATION_CODE_MAP: dict[str, tuple[str, str]] = {
+    "SBI": ("SBIB", "SABARMATI BG"),
+    "SBT": ("SBIB", "SABARMATI BG"),
+    "ADIJ": ("ADI", "AHMEDABAD JN"),
+    "JHS": ("VGLJ", "VIRANGANA LAKSHMIBAI JHANSI"),
+    "ALD": ("PRYJ", "PRAYAGRAJ JN"),
+    "MGS": ("DDU", "PT. DD UPADHYAYA JN"),
+    "HBJ": ("RKMP", "RANI KAMALAPATI"),
+    "FD": ("AYC", "AYODHYA CANTT"),
+    "CSTM": ("CSMT", "CHHATRAPATI SHIVAJI MAHARAJ TERMINUS"),
+    "BCT": ("MMCT", "MUMBAI CENTRAL"),
+    "MUV": ("BSBS", "BANARAS"),
+}
+
+_NON_PASSENGER_CODES = {"SBTF", "SBTA", "SBIC", "SBID", "SBIS"}
+_NON_PASSENGER_TOKENS = (
+    "CABIN",
+    "YARD",
+    "SIDING",
+    "GOODS",
+    "WORKSHOP",
+    "BLOCK HUT",
+    "OUTER",
+    "LOCOMOTIVE",
+    "CARRIAGE",
+)
+
+
+def is_non_passenger_station(code: str, name: str) -> bool:
+    """Return True if station code/name represents an operational yard/cabin rather than passenger stop."""
+    c = code.strip().upper()
+    n = name.strip().upper()
+    if c in _NON_PASSENGER_CODES:
+        return True
+    return any(tok in n for tok in _NON_PASSENGER_TOKENS)
+
+
+def normalize_station_entry(code: str, name: str) -> tuple[str, str]:
+    """Map legacy IRCTC station codes to modern active codes."""
+    c = code.strip().upper()
+    if c in LEGACY_STATION_CODE_MAP:
+        return LEGACY_STATION_CODE_MAP[c]
+    return c, name.strip()
+
 
 def _time_to_minutes(raw_time: str | None) -> int | None:
     """Parse 'HH:MM:SS' or 'HH:MM' into minutes since midnight."""
@@ -96,8 +140,14 @@ def build_database(
         station_rows: list[tuple[str, str, str, str, float | None, float | None]] = []
         seen_stations: set[str] = set()
         for st in stations_raw:
-            code = str(st.get("code") or "").strip().upper()
-            if not code or code.startswith(("XX-", "YY-")) or code in seen_stations:
+            raw_code = str(st.get("code") or "").strip().upper()
+            raw_name = str(st.get("name") or raw_code).strip()
+            if not raw_code or raw_code.startswith(("XX-", "YY-")):
+                continue
+            if is_non_passenger_station(raw_code, raw_name):
+                continue
+            code, name = normalize_station_entry(raw_code, raw_name)
+            if code in seen_stations:
                 continue
             seen_stations.add(code)
             coords = st.get("coordinates") or {}
@@ -110,7 +160,7 @@ def build_database(
             station_rows.append(
                 (
                     code,
-                    str(st.get("name") or code).strip(),
+                    name,
                     str(st.get("state") or "").strip(),
                     str(st.get("zone") or "").strip(),
                     lat_val,
@@ -141,13 +191,17 @@ def build_database(
             source = tr.get("source") or {}
             dest = tr.get("destination") or {}
 
+            raw_src = str(source.get("code") or route[0].get("stationCode") or "").strip().upper()
+            raw_dst = str(dest.get("code") or route[-1].get("stationCode") or "").strip().upper()
+            src_code, _ = normalize_station_entry(raw_src, raw_src)
+            dst_code, _ = normalize_station_entry(raw_dst, raw_dst)
             train_rows.append(
                 (
                     train_no,
                     str(tr.get("trainName") or f"Train {train_no}").strip(),
                     train_type,
-                    str(source.get("code") or route[0].get("stationCode") or "").strip().upper(),
-                    str(dest.get("code") or route[-1].get("stationCode") or "").strip().upper(),
+                    src_code,
+                    dst_code,
                     int(tr.get("overallDistanceKm") or 0),
                     _running_mask(tr.get("runningDays")),
                     is_reserved,
@@ -156,6 +210,11 @@ def build_database(
 
             seen_seqs: set[int] = set()
             for idx, stop in enumerate(route, start=1):
+                raw_sc = str(stop.get("stationCode") or "").strip().upper()
+                raw_sn = str(stop.get("stationName") or "").strip()
+                if not raw_sc or is_non_passenger_station(raw_sc, raw_sn):
+                    continue
+                sc, sn = normalize_station_entry(raw_sc, raw_sn)
                 seq = int(stop.get("sequence") or idx)
                 while seq in seen_seqs:
                     seq += 1
@@ -164,8 +223,8 @@ def build_database(
                     (
                         train_no,
                         seq,
-                        str(stop.get("stationCode") or "").strip().upper(),
-                        str(stop.get("stationName") or "").strip(),
+                        sc,
+                        sn,
                         _time_to_minutes(stop.get("arrivalTime")),
                         _time_to_minutes(stop.get("departureTime")),
                         max(1, int(stop.get("journeyDay") or 1)),
@@ -202,15 +261,95 @@ def build_database(
         conn.close()
 
 
+def sanitize_database(db_path: Path = DEFAULT_DB_PATH) -> tuple[int, int, int]:
+    """Remove yard/cabin/0-stop rows and upgrade legacy IRCTC station codes in railways.db."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        removed_facilities = 0
+        all_stations = conn.execute("SELECT code, name FROM stations").fetchall()
+        bad_codes = [c for c, n in all_stations if is_non_passenger_station(str(c), str(n))]
+        if bad_codes:
+            ph = ",".join("?" * len(bad_codes))
+            conn.execute(f"DELETE FROM stops WHERE station_code IN ({ph})", bad_codes)
+            removed_facilities = conn.execute(
+                f"DELETE FROM stations WHERE code IN ({ph})", bad_codes
+            ).rowcount
+
+        migrated_targets: list[str] = []
+        for old_code, (new_code, new_name) in LEGACY_STATION_CODE_MAP.items():
+            migrated_targets.append(new_code)
+            existing_old = conn.execute(
+                "SELECT state, zone, latitude, longitude FROM stations WHERE code = ?",
+                (old_code,),
+            ).fetchone()
+            if existing_old:
+                has_new = conn.execute(
+                    "SELECT 1 FROM stations WHERE code = ?", (new_code,)
+                ).fetchone()
+                if not has_new:
+                    conn.execute(
+                        "INSERT INTO stations (code, name, state, zone, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?)",
+                        (new_code, new_name, existing_old[0], existing_old[1], existing_old[2], existing_old[3]),
+                    )
+                conn.execute("DELETE FROM stations WHERE code = ?", (old_code,))
+            conn.execute(
+                "UPDATE stops SET station_code = ?, station_name = ? WHERE station_code = ?",
+                (new_code, new_name, old_code),
+            )
+            conn.execute("UPDATE trains SET source_code = ? WHERE source_code = ?", (new_code, old_code))
+            conn.execute("UPDATE trains SET dest_code = ? WHERE dest_code = ?", (new_code, old_code))
+
+        # Deduplicate stops on trains that visited merged legacy aliases (e.g. SBI + SBT)
+        if migrated_targets:
+            t_ph = ",".join("?" * len(migrated_targets))
+            conn.execute(
+                f"""
+                DELETE FROM stops
+                WHERE station_code IN ({t_ph})
+                  AND rowid NOT IN (
+                      SELECT MIN(rowid) FROM stops WHERE station_code IN ({t_ph})
+                      GROUP BY train_number, station_code
+                  )
+                """,
+                (*migrated_targets, *migrated_targets),
+            )
+
+        removed_empty = conn.execute(
+            "DELETE FROM stations WHERE NOT EXISTS (SELECT 1 FROM stops s WHERE s.station_code = stations.code)"
+        ).rowcount
+        conn.commit()
+        conn.execute("VACUUM")
+        remaining = conn.execute("SELECT COUNT(*) FROM stations").fetchone()[0]
+        return removed_facilities, removed_empty, remaining
+    finally:
+        conn.close()
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build data/railways.db from JSON dumps.")
-    parser.add_argument("--stations", type=Path, required=True, help="Path to stations.json")
-    parser.add_argument("--trains", type=Path, required=True, help="Path to trains.json")
+    parser = argparse.ArgumentParser(description="Build or sanitize data/railways.db.")
+    parser.add_argument("--stations", type=Path, help="Path to stations.json")
+    parser.add_argument("--trains", type=Path, help="Path to trains.json")
     parser.add_argument("--out", type=Path, default=DEFAULT_DB_PATH, help="Output SQLite DB path")
+    parser.add_argument(
+        "--sanitize-existing",
+        action="store_true",
+        help="Remove yard/cabin/0-stop rows and upgrade legacy codes in existing --out DB",
+    )
     args = parser.parse_args()
 
+    if args.sanitize_existing:
+        fac, emp, rem = sanitize_database(args.out)
+        print(
+            f"Sanitized {args.out}: removed {fac} yard/cabin stations and {emp} 0-stop stations; {rem} active stations remain."
+        )
+        return 0
+
+    if not args.stations or not args.trains:
+        parser.error("--stations and --trains are required unless --sanitize-existing is set.")
+
     st_cnt, tr_cnt, stop_cnt = build_database(args.stations, args.trains, args.out)
-    print(f"Built {args.out}: {st_cnt} stations, {tr_cnt} trains, {stop_cnt} stops.")
+    fac, emp, rem = sanitize_database(args.out)
+    print(f"Built {args.out}: {rem} active stations ({fac} cabins/yards, {emp} empty removed), {tr_cnt} trains, {stop_cnt} stops.")
     return 0
 
 

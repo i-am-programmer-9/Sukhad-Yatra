@@ -105,11 +105,6 @@ def _enable_windows_hidpi() -> None:
         pass
 
 
-TARGET_VISIBLE_TRAINS = 10
-MAX_AUTO_RAIL_PAIRS = 6
-MAX_AUTO_CANDIDATE_TRAINS = 60
-
-
 def parse_class_choice(
     choice: str,
 ) -> tuple[tuple[str, ...] | None, int | None, bool]:
@@ -124,64 +119,6 @@ def parse_class_choice(
     if val:
         return ((val.upper(),), 1, True)
     return (None, None, False)
-
-
-def run_progressive_search(
-    optimize_fn: Callable[[int, int], OptimizationResult],
-    auto_continue: bool,
-    use_mock: bool,
-    mode_filter: TransportMode | None,
-    initial_rail_pairs: int = MAX_RAIL_PAIRS,
-    max_auto_rail_pairs: int = MAX_AUTO_RAIL_PAIRS,
-    initial_max_trains: int = MAX_TRAINS_TOTAL,
-    target_visible_trains: int = TARGET_VISIBLE_TRAINS,
-    on_result: Callable[[OptimizationResult], None] | None = None,
-    on_wait_tick: Callable[[int, int, int], None] | None = None,
-    is_cancelled: Callable[[], bool] | None = None,
-    sleep_fn: Callable[[float], None] = time.sleep,
-) -> OptimizationResult:
-    """Run immediate search and auto-continue every ~1 min until >=10 viable trains appear."""
-    cancelled = is_cancelled or (lambda: False)
-    current_pairs = initial_rail_pairs
-    max_trains = max(initial_max_trains, MAX_AUTO_CANDIDATE_TRAINS) if auto_continue else initial_max_trains
-
-    result = optimize_fn(current_pairs, max_trains)
-    if on_result is not None:
-        on_result(result)
-
-    if not auto_continue or use_mock or mode_filter == "flight":
-        return result
-
-    for _cycle in range(12):
-        if cancelled():
-            return result
-        visible_trains = sum(1 for r in result.routes if r.transit_leg.mode == "rail")
-        if visible_trains >= target_visible_trains:
-            return result
-
-        if result.deferred_rail_checks > 0:
-            wait_s = max(1, result.retry_after_seconds)
-            for remaining in range(wait_s, 0, -1):
-                if cancelled():
-                    return result
-                if on_wait_tick is not None:
-                    on_wait_tick(visible_trains, target_visible_trains, remaining)
-                sleep_fn(1.0)
-            if cancelled():
-                return result
-        else:
-            rail_o = sum(1 for h in result.included_origin_hubs if h.mode == "rail")
-            rail_d = sum(1 for h in result.included_dest_hubs if h.mode == "rail")
-            possible_pairs = rail_o * rail_d
-            if current_pairs >= max_auto_rail_pairs or current_pairs >= possible_pairs:
-                return result
-            current_pairs = min(max_auto_rail_pairs, possible_pairs, current_pairs + 2)
-
-        result = optimize_fn(current_pairs, max_trains)
-        if on_result is not None:
-            on_result(result)
-
-    return result
 
 
 class JourneyOptimizerApp:
@@ -207,7 +144,6 @@ class JourneyOptimizerApp:
         self.class_var = tk.StringVar(value="Top 2 (Pref)")
         self.budget_var = tk.StringVar(value="")
         self.use_mock_var = tk.BooleanVar(value=use_mock_providers())
-        self.auto_pace_var = tk.BooleanVar(value=True)
         self._search_gen = 0
 
         self.banner_var = tk.StringVar(
@@ -345,9 +281,6 @@ class JourneyOptimizerApp:
         budget_frame.grid(row=1, column=9, sticky=tk.E, padx=4, pady=4)
         ttk.Checkbutton(
             budget_frame, text="Mock", variable=self.use_mock_var
-        ).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Checkbutton(
-            budget_frame, text="Auto 10+", variable=self.auto_pace_var
         ).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Label(budget_frame, text="Max ₹:").pack(side=tk.LEFT, padx=(0, 4))
         ttk.Entry(budget_frame, textvariable=self.budget_var, width=8).pack(side=tk.LEFT, padx=(0, 8))
@@ -466,7 +399,6 @@ class JourneyOptimizerApp:
         mode_filter: TransportMode | None = None if mode_val == "all" else mode_val  # type: ignore[assignment]
         pref: PreferenceMode = self.preference_var.get()  # type: ignore[assignment]
         use_mock = self.use_mock_var.get()
-        auto_pace = self.auto_pace_var.get()
         origin_city = self.origin_var.get().strip()
         dest_city = self.dest_var.get().strip()
         pref_classes, max_classes, strict_classes = parse_class_choice(self.class_var.get())
@@ -475,82 +407,34 @@ class JourneyOptimizerApp:
         gen = self._search_gen
         self.banner_var.set("Searching nearest stations and schedules...")
 
-        def _run_batch(rail_pairs_limit: int, max_trains_limit: int) -> OptimizationResult:
-            return optimize_routes(
-                origin_city=origin_city,
-                destination_city=dest_city,
-                travel_date=travel_date,
-                origin_radius_km=origin_radius,
-                dest_radius_km=dest_radius,
-                preference=pref,
-                mode_filter=mode_filter,
-                max_budget_inr=max_budget,
-                max_rail_pairs=rail_pairs_limit,
-                max_trains_total=max_trains_limit,
-                pace_rate_limit=False,
-                preferred_classes=pref_classes,
-                max_classes_per_train=max_classes,
-                strict_classes=strict_classes,
-                train_provider=get_train_provider(force_mock=use_mock),
-                flight_provider=get_flight_provider(force_mock=use_mock),
-            )
-
         def _worker() -> None:
-            has_rendered = False
-
-            def _emit_result(res: OptimizationResult) -> None:
-                nonlocal has_rendered
-                has_rendered = True
-                self.root.after(
-                    0, self._render_result, res, travel_date, origin_radius, dest_radius, gen
-                )
-
-            def _emit_wait(visible: int, target: int, remaining: int) -> None:
-                self.root.after(0, self._update_wait_banner, gen, visible, target, remaining)
-
             try:
-                run_progressive_search(
-                    optimize_fn=_run_batch,
-                    auto_continue=auto_pace,
-                    use_mock=use_mock,
+                result = optimize_routes(
+                    origin_city=origin_city,
+                    destination_city=dest_city,
+                    travel_date=travel_date,
+                    origin_radius_km=origin_radius,
+                    dest_radius_km=dest_radius,
+                    preference=pref,
                     mode_filter=mode_filter,
-                    on_result=_emit_result,
-                    on_wait_tick=_emit_wait,
-                    is_cancelled=lambda: gen != self._search_gen,
+                    max_budget_inr=max_budget,
+                    max_rail_pairs=MAX_RAIL_PAIRS,
+                    max_trains_total=MAX_TRAINS_TOTAL,
+                    preferred_classes=pref_classes,
+                    max_classes_per_train=max_classes,
+                    strict_classes=strict_classes,
+                    train_provider=get_train_provider(force_mock=use_mock),
+                    flight_provider=get_flight_provider(force_mock=use_mock),
                 )
             except (ValueError, RuntimeError) as exc:
-                if not has_rendered:
-                    self.root.after(0, self._handle_error, gen, exc, show_error_dialog)
-                else:
-                    self.root.after(
-                        0,
-                        self._update_wait_banner,
-                        gen,
-                        0,
-                        TARGET_VISIBLE_TRAINS,
-                        0,
-                        f"Stopped auto-continue: {exc}",
-                    )
+                self.root.after(0, self._handle_error, gen, exc, show_error_dialog)
                 return
 
-        threading.Thread(target=_worker, daemon=True).start()
+            self.root.after(
+                0, self._render_result, result, travel_date, origin_radius, dest_radius, gen
+            )
 
-    def _update_wait_banner(
-        self,
-        gen: int,
-        visible: int,
-        target: int,
-        remaining: int,
-        custom_msg: str | None = None,
-    ) -> None:
-        if gen != self._search_gen:
-            return
-        if custom_msg:
-            self.banner_var.set(custom_msg)
-            return
-        self.banner_var.set(
-            f"Showing {visible} viable train(s) (need {target}+) — continuing search automatically in {remaining}s..."
-        )
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _handle_error(self, gen: int, exc: Exception, show_error_dialog: bool) -> None:
         if gen != self._search_gen:

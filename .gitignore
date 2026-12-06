@@ -7,3 +7,13 @@ __pycache__/
 build/
 dist/
 *.spec
+# Android APK project, build outputs, and keystore/bundled assets
+android/
+build_apk.sh
+data/corridor_counts.json
+*.apk
+*.ap_
+*.aab
+*.dex
+*.keystore
+*.jks

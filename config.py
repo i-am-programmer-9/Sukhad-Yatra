@@ -40,13 +40,13 @@ DEFAULT_DEST_RADIUS_KM = float(
 )
 
 # Query-driven hub & pair pruning safeguards
-MAX_HUBS_PER_MODE = int(os.getenv("MAX_HUBS_PER_MODE", "5"))
-MAX_RAIL_PAIRS = int(os.getenv("MAX_RAIL_PAIRS", "3"))
+MAX_HUBS_PER_MODE = max(8, int(os.getenv("MAX_HUBS_PER_MODE", "8")))
+MAX_RAIL_PAIRS = max(6, int(os.getenv("MAX_RAIL_PAIRS", "6")))
 MAX_FLIGHT_PAIRS = int(os.getenv("MAX_FLIGHT_PAIRS", "2"))
 MAX_CORRIDOR_DETOUR_RATIO = 1.45
 
-# Free-tier rate-limit & total train caps for irctc.dev availability queries
-IRCTC_DEV_REQUESTS_PER_MINUTE = int(os.getenv("IRCTC_DEV_REQUESTS_PER_MINUTE", "10"))
+# Pro tier (1000 req/min): no client-side per-minute throttling; cap candidate trains at 20
+IRCTC_DEV_REQUESTS_PER_MINUTE = 0
 MAX_TRAINS_TOTAL = int(os.getenv("IRCTC_DEV_MAX_TRAINS_TOTAL", "20"))
 
 # Class priority per user preference (saves availability credits by checking relevant classes first)
