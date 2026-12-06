@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import threading
+import time
 import tkinter as tk
 from datetime import date, timedelta
 from tkinter import messagebox, ttk
+
+from typing import Callable
 
 from config import (
     DEFAULT_DEST_RADIUS_KM,
@@ -15,11 +19,14 @@ from config import (
     DEFAULT_ORIGIN_RADIUS_KM,
     FLIGHT_BOOKING_WINDOW_DAYS,
     LOCAL_TRANSFER_RATE_PER_KM,
+    MAX_RAIL_PAIRS,
+    MAX_TRAINS_TOTAL,
     TRAIN_BOOKING_WINDOW_DAYS,
+    use_mock_providers,
 )
 from models import AvailabilityStatus, OptimizationResult, PreferenceMode, RouteOption, TransportMode
 from optimizer import optimize_routes
-from providers import get_hub_provider
+from providers import get_flight_provider, get_hub_provider, get_train_provider
 
 
 def format_duration(minutes: int) -> str:
@@ -98,6 +105,85 @@ def _enable_windows_hidpi() -> None:
         pass
 
 
+TARGET_VISIBLE_TRAINS = 10
+MAX_AUTO_RAIL_PAIRS = 6
+MAX_AUTO_CANDIDATE_TRAINS = 60
+
+
+def parse_class_choice(
+    choice: str,
+) -> tuple[tuple[str, ...] | None, int | None, bool]:
+    """Map GUI class selector value to (preferred_classes, max_classes_per_train, strict_classes)."""
+    val = choice.strip()
+    if val == "Auto (1/train)":
+        return (None, 1, False)
+    if val == "Top 2 (Pref)":
+        return (None, 2, False)
+    if val == "Top 3 (Pref)":
+        return (None, 3, False)
+    if val:
+        return ((val.upper(),), 1, True)
+    return (None, None, False)
+
+
+def run_progressive_search(
+    optimize_fn: Callable[[int, int], OptimizationResult],
+    auto_continue: bool,
+    use_mock: bool,
+    mode_filter: TransportMode | None,
+    initial_rail_pairs: int = MAX_RAIL_PAIRS,
+    max_auto_rail_pairs: int = MAX_AUTO_RAIL_PAIRS,
+    initial_max_trains: int = MAX_TRAINS_TOTAL,
+    target_visible_trains: int = TARGET_VISIBLE_TRAINS,
+    on_result: Callable[[OptimizationResult], None] | None = None,
+    on_wait_tick: Callable[[int, int, int], None] | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> OptimizationResult:
+    """Run immediate search and auto-continue every ~1 min until >=10 viable trains appear."""
+    cancelled = is_cancelled or (lambda: False)
+    current_pairs = initial_rail_pairs
+    max_trains = max(initial_max_trains, MAX_AUTO_CANDIDATE_TRAINS) if auto_continue else initial_max_trains
+
+    result = optimize_fn(current_pairs, max_trains)
+    if on_result is not None:
+        on_result(result)
+
+    if not auto_continue or use_mock or mode_filter == "flight":
+        return result
+
+    for _cycle in range(12):
+        if cancelled():
+            return result
+        visible_trains = sum(1 for r in result.routes if r.transit_leg.mode == "rail")
+        if visible_trains >= target_visible_trains:
+            return result
+
+        if result.deferred_rail_checks > 0:
+            wait_s = max(1, result.retry_after_seconds)
+            for remaining in range(wait_s, 0, -1):
+                if cancelled():
+                    return result
+                if on_wait_tick is not None:
+                    on_wait_tick(visible_trains, target_visible_trains, remaining)
+                sleep_fn(1.0)
+            if cancelled():
+                return result
+        else:
+            rail_o = sum(1 for h in result.included_origin_hubs if h.mode == "rail")
+            rail_d = sum(1 for h in result.included_dest_hubs if h.mode == "rail")
+            possible_pairs = rail_o * rail_d
+            if current_pairs >= max_auto_rail_pairs or current_pairs >= possible_pairs:
+                return result
+            current_pairs = min(max_auto_rail_pairs, possible_pairs, current_pairs + 2)
+
+        result = optimize_fn(current_pairs, max_trains)
+        if on_result is not None:
+            on_result(result)
+
+    return result
+
+
 class JourneyOptimizerApp:
     """Tkinter/ttk native desktop interface for multi-modal route planning."""
 
@@ -118,14 +204,19 @@ class JourneyOptimizerApp:
         self.dest_radius_var = tk.StringVar(value=f"{DEFAULT_DEST_RADIUS_KM:g}")
         self.preference_var = tk.StringVar(value="balanced")
         self.mode_var = tk.StringVar(value="all")
+        self.class_var = tk.StringVar(value="Top 2 (Pref)")
         self.budget_var = tk.StringVar(value="")
+        self.use_mock_var = tk.BooleanVar(value=use_mock_providers())
+        self.auto_pace_var = tk.BooleanVar(value=True)
+        self._search_gen = 0
 
-        self.banner_var = tk.StringVar(value="Choose cities, date, and radius to compare routes.")
+        self.banner_var = tk.StringVar(
+            value="Ready — click 'Find Best Routes' to search (no API credits used until you search)."
+        )
         self.hubs_var = tk.StringVar(value="")
         self.detail_var = tk.StringVar(value="Click any route row to inspect its 3-leg breakdown.")
 
         self._build_layout()
-        self.run_search()
 
     def _configure_theme(self) -> None:
         style = ttk.Style(self.root)
@@ -219,17 +310,45 @@ class JourneyOptimizerApp:
             width=11,
         ).grid(row=1, column=6, sticky=tk.W, padx=4, pady=4)
 
-        ttk.Label(controls, text="Mode:").grid(row=1, column=7, sticky=tk.W, padx=(8, 4), pady=4)
+        mode_class_frame = ttk.Frame(controls)
+        mode_class_frame.grid(row=1, column=7, columnspan=2, sticky=tk.W, padx=(8, 4), pady=4)
+        ttk.Label(mode_class_frame, text="Mode:").pack(side=tk.LEFT, padx=(0, 4))
         ttk.Combobox(
-            controls,
+            mode_class_frame,
             textvariable=self.mode_var,
             values=["all", "rail", "flight"],
             state="readonly",
-            width=8,
-        ).grid(row=1, column=8, sticky=tk.W, padx=4, pady=4)
+            width=6,
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(mode_class_frame, text="Class:").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Combobox(
+            mode_class_frame,
+            textvariable=self.class_var,
+            values=[
+                "Top 2 (Pref)",
+                "Auto (1/train)",
+                "Top 3 (Pref)",
+                "3A",
+                "SL",
+                "3E",
+                "2A",
+                "1A",
+                "CC",
+                "EC",
+                "2S",
+            ],
+            state="readonly",
+            width=13,
+        ).pack(side=tk.LEFT)
 
         budget_frame = ttk.Frame(controls)
         budget_frame.grid(row=1, column=9, sticky=tk.E, padx=4, pady=4)
+        ttk.Checkbutton(
+            budget_frame, text="Mock", variable=self.use_mock_var
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Checkbutton(
+            budget_frame, text="Auto 10+", variable=self.auto_pace_var
+        ).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Label(budget_frame, text="Max ₹:").pack(side=tk.LEFT, padx=(0, 4))
         ttk.Entry(budget_frame, textvariable=self.budget_var, width=8).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(budget_frame, text="Find Best Routes", command=self.run_search).pack(side=tk.LEFT)
@@ -321,7 +440,6 @@ class JourneyOptimizerApp:
 
     def _set_days_ahead(self, days: int) -> None:
         self.date_var.set((date.today() + timedelta(days=days)).isoformat())
-        self.run_search()
 
     def _on_row_select(self, _event: tk.Event[tk.Misc]) -> None:
         selection = self.tree.selection()
@@ -331,8 +449,8 @@ class JourneyOptimizerApp:
         if route is not None:
             self.detail_var.set(format_route_breakdown(route))
 
-    def run_search(self) -> None:
-        """Validate inputs, run the optimizer, and populate the results table."""
+    def run_search(self, show_error_dialog: bool = True) -> None:
+        """Validate inputs and run search in a background thread (10 nearest first, up to 20)."""
         try:
             travel_date = date.fromisoformat(self.date_var.get().strip())
             origin_radius = float(self.origin_radius_var.get().strip())
@@ -340,29 +458,107 @@ class JourneyOptimizerApp:
             raw_budget = self.budget_var.get().strip()
             max_budget = float(raw_budget) if raw_budget else None
         except ValueError as exc:
-            messagebox.showerror("Invalid Input", f"Please check your date or numbers:\n{exc}")
+            if show_error_dialog:
+                messagebox.showerror("Invalid Input", f"Please check your date or numbers:\n{exc}")
             return
 
         mode_val = self.mode_var.get()
         mode_filter: TransportMode | None = None if mode_val == "all" else mode_val  # type: ignore[assignment]
         pref: PreferenceMode = self.preference_var.get()  # type: ignore[assignment]
+        use_mock = self.use_mock_var.get()
+        auto_pace = self.auto_pace_var.get()
+        origin_city = self.origin_var.get().strip()
+        dest_city = self.dest_var.get().strip()
+        pref_classes, max_classes, strict_classes = parse_class_choice(self.class_var.get())
 
-        try:
-            result = optimize_routes(
-                origin_city=self.origin_var.get().strip(),
-                destination_city=self.dest_var.get().strip(),
+        self._search_gen += 1
+        gen = self._search_gen
+        self.banner_var.set("Searching nearest stations and schedules...")
+
+        def _run_batch(rail_pairs_limit: int, max_trains_limit: int) -> OptimizationResult:
+            return optimize_routes(
+                origin_city=origin_city,
+                destination_city=dest_city,
                 travel_date=travel_date,
                 origin_radius_km=origin_radius,
                 dest_radius_km=dest_radius,
                 preference=pref,
                 mode_filter=mode_filter,
                 max_budget_inr=max_budget,
+                max_rail_pairs=rail_pairs_limit,
+                max_trains_total=max_trains_limit,
+                pace_rate_limit=False,
+                preferred_classes=pref_classes,
+                max_classes_per_train=max_classes,
+                strict_classes=strict_classes,
+                train_provider=get_train_provider(force_mock=use_mock),
+                flight_provider=get_flight_provider(force_mock=use_mock),
             )
-        except ValueError as exc:
-            messagebox.showerror("Search Error", str(exc))
-            return
 
-        self._render_result(result, travel_date, origin_radius, dest_radius)
+        def _worker() -> None:
+            has_rendered = False
+
+            def _emit_result(res: OptimizationResult) -> None:
+                nonlocal has_rendered
+                has_rendered = True
+                self.root.after(
+                    0, self._render_result, res, travel_date, origin_radius, dest_radius, gen
+                )
+
+            def _emit_wait(visible: int, target: int, remaining: int) -> None:
+                self.root.after(0, self._update_wait_banner, gen, visible, target, remaining)
+
+            try:
+                run_progressive_search(
+                    optimize_fn=_run_batch,
+                    auto_continue=auto_pace,
+                    use_mock=use_mock,
+                    mode_filter=mode_filter,
+                    on_result=_emit_result,
+                    on_wait_tick=_emit_wait,
+                    is_cancelled=lambda: gen != self._search_gen,
+                )
+            except (ValueError, RuntimeError) as exc:
+                if not has_rendered:
+                    self.root.after(0, self._handle_error, gen, exc, show_error_dialog)
+                else:
+                    self.root.after(
+                        0,
+                        self._update_wait_banner,
+                        gen,
+                        0,
+                        TARGET_VISIBLE_TRAINS,
+                        0,
+                        f"Stopped auto-continue: {exc}",
+                    )
+                return
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _update_wait_banner(
+        self,
+        gen: int,
+        visible: int,
+        target: int,
+        remaining: int,
+        custom_msg: str | None = None,
+    ) -> None:
+        if gen != self._search_gen:
+            return
+        if custom_msg:
+            self.banner_var.set(custom_msg)
+            return
+        self.banner_var.set(
+            f"Showing {visible} viable train(s) (need {target}+) — continuing search automatically in {remaining}s..."
+        )
+
+    def _handle_error(self, gen: int, exc: Exception, show_error_dialog: bool) -> None:
+        if gen != self._search_gen:
+            return
+        self.banner_var.set(f"Search unavailable: {exc}")
+        self.detail_var.set(str(exc))
+        if show_error_dialog:
+            messagebox.showerror("Search Error", str(exc))
 
     def _render_result(
         self,
@@ -370,7 +566,10 @@ class JourneyOptimizerApp:
         travel_date: date,
         origin_radius: float,
         dest_radius: float,
+        gen: int | None = None,
     ) -> None:
+        if gen is not None and gen != self._search_gen:
+            return
         for item in self.tree.get_children():
             self.tree.delete(item)
         self._routes_by_iid.clear()

@@ -147,4 +147,6 @@ class OptimizationResult(BaseModel):
     included_dest_hubs: list[Hub]
     excluded_dest_hubs: list[Hub]
     days_ahead: int = 0
+    deferred_rail_checks: int = 0
+    retry_after_seconds: int = 0
     warnings: list[str] = Field(default_factory=list)

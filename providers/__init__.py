@@ -1,12 +1,14 @@
-"""Provider exports and factory helpers for hubs, local transfers, trains, and flights."""
+"""Provider exports and factory helpers for hubs, transfers, trains, and flights."""
 
 from __future__ import annotations
 
 from config import use_mock_providers
+from providers.cache import DiskResponseCache
 from providers.flights import AmadeusFlightProvider, FlightProvider, MockFlightProvider
 from providers.hubs import AmadeusHubDiscoveryProvider, CSVHubProvider, HubProvider
+from providers.railway_db import LocalRailwayCatalog
 from providers.taxis import StandardFirstMileProvider, TaxiProvider
-from providers.trains import MockTrainProvider, RapidAPITrainProvider, TrainProvider
+from providers.trains import IrctcDevTrainProvider, MockTrainProvider, TrainProvider
 
 
 def get_hub_provider() -> HubProvider:
@@ -20,9 +22,9 @@ def get_taxi_provider() -> TaxiProvider:
 
 
 def get_train_provider(force_mock: bool | None = None) -> TrainProvider:
-    """Return mock or live RapidAPI train provider based on configuration."""
+    """Return mock or live irctc.dev train provider based on configuration."""
     mock = use_mock_providers() if force_mock is None else force_mock
-    return MockTrainProvider() if mock else RapidAPITrainProvider()
+    return MockTrainProvider() if mock else IrctcDevTrainProvider()
 
 
 def get_flight_provider(force_mock: bool | None = None) -> FlightProvider:
@@ -35,11 +37,13 @@ __all__ = [
     "AmadeusFlightProvider",
     "AmadeusHubDiscoveryProvider",
     "CSVHubProvider",
+    "DiskResponseCache",
     "FlightProvider",
     "HubProvider",
+    "IrctcDevTrainProvider",
+    "LocalRailwayCatalog",
     "MockFlightProvider",
     "MockTrainProvider",
-    "RapidAPITrainProvider",
     "StandardFirstMileProvider",
     "TaxiProvider",
     "TrainProvider",

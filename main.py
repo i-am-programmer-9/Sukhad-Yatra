@@ -20,12 +20,14 @@ from config import (
     DEFAULT_ORIGIN_RADIUS_KM,
     FLIGHT_BOOKING_WINDOW_DAYS,
     LOCAL_TRANSFER_RATE_PER_KM,
+    MAX_RAIL_PAIRS,
+    MAX_TRAINS_TOTAL,
     PREFERENCE_WEIGHTS,
     TRAIN_BOOKING_WINDOW_DAYS,
 )
 from models import AvailabilityStatus, Hub, PreferenceMode, RouteOption, TransportMode
 from optimizer import optimize_routes
-from providers import get_hub_provider
+from providers import get_flight_provider, get_hub_provider, get_train_provider
 
 
 def format_duration(minutes: int) -> str:
@@ -344,6 +346,33 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Show only the top N ranked routes",
     )
+    parser.add_argument(
+        "--max-pairs",
+        type=int,
+        default=MAX_RAIL_PAIRS,
+        help=f"Maximum rail hub pairs to query per search (default: {MAX_RAIL_PAIRS})",
+    )
+    parser.add_argument(
+        "--max-trains",
+        type=int,
+        default=MAX_TRAINS_TOTAL,
+        help=f"Maximum candidate trains to check per search (default: {MAX_TRAINS_TOTAL})",
+    )
+    parser.add_argument(
+        "--classes",
+        default=None,
+        help="Optional comma-separated train classes to check (e.g. SL or 3A,SL,2A)",
+    )
+    parser.add_argument(
+        "--pace-20",
+        action="store_true",
+        help="Wait for the 10 req/min cooldown to check remaining trains up to --max-trains",
+    )
+    parser.add_argument(
+        "--mock",
+        action="store_true",
+        help="Force offline mock train/flight providers instead of live APIs",
+    )
     return parser.parse_args(argv)
 
 
@@ -371,6 +400,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     mode_filter: TransportMode | None = None if args.mode == "all" else args.mode
+    force_mock = True if args.mock else None
+    cli_classes: tuple[str, ...] | None = None
+    cli_max_classes: int | None = None
+    if args.classes:
+        parsed_classes = tuple(
+            c.strip().upper() for c in args.classes.split(",") if c.strip()
+        )
+        if parsed_classes:
+            cli_classes = parsed_classes
+            cli_max_classes = len(parsed_classes)
     try:
         result = optimize_routes(
             origin_city=args.origin_city,
@@ -381,8 +420,16 @@ def main(argv: list[str] | None = None) -> int:
             preference=args.preference,
             mode_filter=mode_filter,
             max_budget_inr=args.max_budget,
+            max_rail_pairs=args.max_pairs,
+            max_trains_total=args.max_trains,
+            pace_rate_limit=args.pace_20,
+            preferred_classes=cli_classes,
+            max_classes_per_train=cli_max_classes,
+            strict_classes=bool(cli_classes),
+            train_provider=get_train_provider(force_mock=force_mock),
+            flight_provider=get_flight_provider(force_mock=force_mock),
         )
-    except ValueError as exc:
+    except (ValueError, RuntimeError) as exc:
         console.print(f"[bold red]Error:[/] {exc}")
         return 2
 

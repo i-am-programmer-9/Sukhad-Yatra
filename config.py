@@ -15,8 +15,19 @@ load_dotenv()
 
 PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 DATA_DIR = PROJECT_ROOT / "data"
+CACHE_DIR = Path(
+    os.getenv(
+        "CACHE_DIR",
+        str(
+            Path.home() / ".journey_optimizer_cache"
+            if getattr(sys, "_MEIPASS", None)
+            else Path(__file__).resolve().parent / ".cache"
+        ),
+    )
+)
 CITIES_CSV_PATH = Path(os.getenv("CITIES_CSV_PATH", str(DATA_DIR / "india_cities.csv")))
 HUBS_CSV_PATH = Path(os.getenv("HUBS_CSV_PATH", str(DATA_DIR / "india_hubs.csv")))
+RAILWAYS_DB_PATH = Path(os.getenv("RAILWAYS_DB_PATH", str(DATA_DIR / "railways.db")))
 
 DEFAULT_ORIGIN_CITY = os.getenv("DEFAULT_ORIGIN_CITY", "Ropar")
 DEFAULT_DESTINATION_CITY = os.getenv("DEFAULT_DESTINATION_CITY", "Lucknow")
@@ -28,9 +39,23 @@ DEFAULT_DEST_RADIUS_KM = float(
     os.getenv("DEST_RADIUS_KM", os.getenv("MAX_RADIUS_KM", "80.0"))
 )
 
-# Hub pruning & corridor anti-backtracking safeguards
-MAX_HUBS_PER_MODE = int(os.getenv("MAX_HUBS_PER_MODE", "8"))
+# Query-driven hub & pair pruning safeguards
+MAX_HUBS_PER_MODE = int(os.getenv("MAX_HUBS_PER_MODE", "5"))
+MAX_RAIL_PAIRS = int(os.getenv("MAX_RAIL_PAIRS", "3"))
+MAX_FLIGHT_PAIRS = int(os.getenv("MAX_FLIGHT_PAIRS", "2"))
 MAX_CORRIDOR_DETOUR_RATIO = 1.45
+
+# Free-tier rate-limit & total train caps for irctc.dev availability queries
+IRCTC_DEV_REQUESTS_PER_MINUTE = int(os.getenv("IRCTC_DEV_REQUESTS_PER_MINUTE", "10"))
+MAX_TRAINS_TOTAL = int(os.getenv("IRCTC_DEV_MAX_TRAINS_TOTAL", "20"))
+
+# Class priority per user preference (saves availability credits by checking relevant classes first)
+PREFERENCE_CLASS_ORDER: dict[PreferenceMode, tuple[str, ...]] = {
+    "balanced": ("3A", "SL", "2A", "CC", "3E"),
+    "cheapest": ("SL", "2S", "3E", "3A", "CC"),
+    "fastest": ("CC", "EC", "3A", "2A", "1A"),
+    "reliable": ("3A", "2A", "1A", "CC", "SL"),
+}
 
 # Standard advance booking windows (Indian Railways ARP = 60 days, Flights = 180 days)
 TRAIN_BOOKING_WINDOW_DAYS = 60
@@ -76,8 +101,8 @@ def haversine_km(
 
 
 def use_mock_providers() -> bool:
-    """Return True when mock providers should be used instead of live APIs."""
-    return os.getenv("USE_MOCK_PROVIDERS", "true").strip().lower() in {
+    """Return True only when mock providers are explicitly enabled via env."""
+    return os.getenv("USE_MOCK_PROVIDERS", "false").strip().lower() in {
         "1",
         "true",
         "yes",

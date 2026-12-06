@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import threading
+import time
 from datetime import date
-from typing import Protocol
+from typing import Any, Protocol
+
+import httpx
 
 from config import FLIGHT_BOOKING_WINDOW_DAYS, haversine_km
 from models import AvailabilityStatus, Hub, TransitLeg
@@ -169,18 +174,86 @@ class MockFlightProvider:
         return legs
 
 
+_ISO_DURATION_RE = re.compile(r"^PT(?:(\d+)H)?(?:(\d+)M)?$", re.IGNORECASE)
+
+
+def _parse_iso_duration_minutes(raw_duration: str) -> int:
+    """Parse ISO-8601 durations like 'PT1H25M' or 'PT55M' into integer minutes."""
+    match = _ISO_DURATION_RE.match((raw_duration or "").strip())
+    if not match:
+        return 90
+    hours = int(match.group(1) or 0)
+    minutes = int(match.group(2) or 0)
+    return max(1, hours * 60 + minutes)
+
+
 class AmadeusFlightProvider:
-    """Skeleton adapter for live Amadeus Flight Offers Search API."""
+    """Live flight provider powered by Amadeus Flight Offers Search v2 API."""
 
     def __init__(
         self,
         client_id: str | None = None,
         client_secret: str | None = None,
         environment: str | None = None,
+        max_offers: int = 5,
+        timeout_seconds: float = 15.0,
+        client: httpx.Client | None = None,
     ) -> None:
-        self.client_id = client_id or os.getenv("AMADEUS_CLIENT_ID", "")
-        self.client_secret = client_secret or os.getenv("AMADEUS_CLIENT_SECRET", "")
-        self.environment = environment or os.getenv("AMADEUS_ENV", "test")
+        self.client_id = (
+            client_id if client_id is not None else os.getenv("AMADEUS_CLIENT_ID", "")
+        ).strip()
+        self.client_secret = (
+            client_secret if client_secret is not None else os.getenv("AMADEUS_CLIENT_SECRET", "")
+        ).strip()
+        self.environment = (
+            environment if environment is not None else os.getenv("AMADEUS_ENV", "test")
+        ).strip().lower()
+        self.base_url = (
+            "https://api.amadeus.com"
+            if self.environment in {"prod", "production"}
+            else "https://test.api.amadeus.com"
+        )
+        self.max_offers = max_offers
+        self.timeout_seconds = timeout_seconds
+        self._client = client
+        self._lock = threading.Lock()
+        self._access_token: str | None = None
+        self._token_expires_at: float = 0.0
+        self._offer_cache: dict[tuple[str, str, str], list[TransitLeg]] = {}
+
+    def api_ready(self) -> bool:
+        """Return True if Amadeus credentials are set."""
+        return bool(self.client_id and self.client_secret)
+
+    def _get_token(self, client: httpx.Client) -> str:
+        """Obtain and cache an OAuth2 Bearer token from Amadeus."""
+        with self._lock:
+            if self._access_token and time.monotonic() < self._token_expires_at:
+                return self._access_token
+
+        resp = client.post(
+            f"{self.base_url}/v1/security/oauth2/token",
+            data={
+                "grant_type": "client_credentials",
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=self.timeout_seconds,
+        )
+        if resp.status_code in {401, 403}:
+            raise RuntimeError(
+                "Amadeus authentication failed. Verify AMADEUS_CLIENT_ID and AMADEUS_CLIENT_SECRET."
+            )
+        resp.raise_for_status()
+        data = resp.json()
+        token = str(data["access_token"])
+        expires_in = int(data.get("expires_in", 1799))
+
+        with self._lock:
+            self._access_token = token
+            self._token_expires_at = time.monotonic() + max(60, expires_in - 30)
+        return token
 
     def search_flights(
         self,
@@ -188,18 +261,122 @@ class AmadeusFlightProvider:
         dest_hub: Hub,
         travel_date: date,
     ) -> list[TransitLeg]:
-        """Query Amadeus Flight Offers Search API for origin_hub -> dest_hub."""
+        """Query Amadeus Flight Offers Search v2 API for origin_hub -> dest_hub."""
+        if origin_hub.mode != "flight" or dest_hub.mode != "flight" or origin_hub.code == dest_hub.code:
+            return []
+
+        days_ahead = (travel_date - date.today()).days
+        if days_ahead < 0 or days_ahead > FLIGHT_BOOKING_WINDOW_DAYS:
+            return []
+
         if not self.api_ready():
             raise RuntimeError(
                 "AMADEUS_CLIENT_ID / AMADEUS_CLIENT_SECRET are not configured. "
-                "Set USE_MOCK_PROVIDERS=true or add credentials in .env."
+                "Add them to .env (or set USE_MOCK_PROVIDERS=true for offline testing)."
             )
-        raise NotImplementedError(
-            f"Live Amadeus ({self.environment}) integration is not implemented yet "
-            f"for {origin_hub.code}->{dest_hub.code}. "
-            "Use MockFlightProvider with USE_MOCK_PROVIDERS=true for scoring tests."
-        )
 
-    def api_ready(self) -> bool:
-        """Return True if Amadeus credentials are set."""
-        return bool(self.client_id and self.client_secret)
+        cache_key = (origin_hub.code, dest_hub.code, travel_date.isoformat())
+        with self._lock:
+            if cache_key in self._offer_cache:
+                return [leg.model_copy() for leg in self._offer_cache[cache_key]]
+
+        if self._client is not None:
+            payload = self._fetch_offers_payload(self._client, origin_hub.code, dest_hub.code, travel_date)
+        else:
+            with httpx.Client(timeout=self.timeout_seconds) as client:
+                payload = self._fetch_offers_payload(client, origin_hub.code, dest_hub.code, travel_date)
+
+        carriers: dict[str, str] = {}
+        dictionaries = payload.get("dictionaries")
+        if isinstance(dictionaries, dict) and isinstance(dictionaries.get("carriers"), dict):
+            carriers = {str(k): str(v) for k, v in dictionaries["carriers"].items()}
+
+        legs: list[TransitLeg] = []
+        for offer in payload.get("data") or []:
+            if not isinstance(offer, dict):
+                continue
+            itineraries = offer.get("itineraries") or []
+            if not itineraries:
+                continue
+            itin = itineraries[0]
+            segments = itin.get("segments") or []
+            if not segments:
+                continue
+
+            first_seg = segments[0]
+            last_seg = segments[-1]
+            carrier_code = str(first_seg.get("carrierCode") or "")
+            flight_nums = "/".join(
+                f"{s.get('carrierCode', '')}-{s.get('number', '')}" for s in segments
+            )
+            operator_name = carriers.get(carrier_code, carrier_code or "Airline")
+            stops_label = "Non-Stop" if len(segments) == 1 else f"{len(segments) - 1}-Stop"
+
+            dep_at = str((first_seg.get("departure") or {}).get("at") or "")
+            arr_at = str((last_seg.get("arrival") or {}).get("at") or "")
+            dep_hhmm = dep_at[11:16] if len(dep_at) >= 16 else "00:00"
+            arr_hhmm = arr_at[11:16] if len(arr_at) >= 16 else "00:00"
+
+            duration_min = _parse_iso_duration_minutes(str(itin.get("duration") or ""))
+            grand_total = float((offer.get("price") or {}).get("grandTotal") or 0.0)
+            if grand_total <= 0:
+                continue
+
+            seats_val = offer.get("numberOfBookableSeats")
+            seats = int(seats_val) if isinstance(seats_val, (int, float)) and seats_val > 0 else 1
+
+            cabin = "Economy"
+            traveler_pricings = offer.get("travelerPricings") or []
+            if traveler_pricings and isinstance(traveler_pricings[0], dict):
+                fare_details = traveler_pricings[0].get("fareDetailsBySegment") or []
+                if fare_details and isinstance(fare_details[0], dict):
+                    raw_cabin = str(fare_details[0].get("cabin") or "ECONOMY")
+                    cabin = raw_cabin.title()
+
+            legs.append(
+                TransitLeg(
+                    mode="flight",
+                    operator=operator_name,
+                    service_id=flight_nums,
+                    service_name=f"{operator_name} {stops_label}",
+                    origin_hub_code=origin_hub.code,
+                    destination_code=dest_hub.code,
+                    departure_time=dep_hhmm,
+                    arrival_time=arr_hhmm,
+                    duration_minutes=duration_min,
+                    cost_inr=round(grand_total, 2),
+                    availability=AvailabilityStatus.available(seats),
+                    cabin_or_class=cabin,
+                )
+            )
+
+        with self._lock:
+            self._offer_cache[cache_key] = legs
+        return [leg.model_copy() for leg in legs]
+
+    def _fetch_offers_payload(
+        self,
+        client: httpx.Client,
+        origin_code: str,
+        dest_code: str,
+        travel_date: date,
+    ) -> dict[str, Any]:
+        token = self._get_token(client)
+        resp = client.get(
+            f"{self.base_url}/v2/shopping/flight-offers",
+            headers={"Authorization": f"Bearer {token}"},
+            params={
+                "originLocationCode": origin_code,
+                "destinationLocationCode": dest_code,
+                "departureDate": travel_date.isoformat(),
+                "adults": 1,
+                "currencyCode": "INR",
+                "max": self.max_offers,
+            },
+            timeout=self.timeout_seconds,
+        )
+        if resp.status_code == 429:
+            raise RuntimeError("Amadeus rate limit exceeded (HTTP 429).")
+        resp.raise_for_status()
+        payload = resp.json()
+        return payload if isinstance(payload, dict) else {"data": []}
