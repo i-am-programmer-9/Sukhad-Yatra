@@ -619,7 +619,6 @@ def optimize_routes(
         if deferred_rail_checks > 0:
             warnings.append(
                 f"Checked nearest live availability within the 10 req/min free-tier limit; "
-                f"{deferred_rail_checks} more train/corridor check(s) can continue after ~{retry_after_seconds}s."
             )
         remaining_pairs = flight_pairs
     else:
