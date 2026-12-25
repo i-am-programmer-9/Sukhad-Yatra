@@ -846,7 +846,7 @@ def _runs_on_date(running_days: Any, target: date, day_offset: int = 0) -> bool:
 
 
 class _RateLimitReached(Exception):
-    """Internal signal when the 10-req/min live rate budget is exhausted."""
+    """Internal signal when an upstream HTTP 429 or configured rate budget is hit."""
 
     def __init__(
         self,

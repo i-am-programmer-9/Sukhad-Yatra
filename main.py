@@ -393,7 +393,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--pace-20",
         action="store_true",
-        help="Wait for the 10 req/min cooldown to check remaining trains up to --max-trains",
+        help="Wait briefly for upstream rate-limit cooldown when checking remaining trains up to --max-trains",
     )
     parser.add_argument(
         "--mock",

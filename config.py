@@ -48,7 +48,7 @@ MIN_RAIL_RESULTS = max(6, int(os.getenv("MIN_RAIL_RESULTS", "6")))
 MAX_FLIGHT_PAIRS = int(os.getenv("MAX_FLIGHT_PAIRS", "1"))
 MAX_CORRIDOR_DETOUR_RATIO = 1.45
 
-# Pro tier (1000 req/min): no client-side per-minute throttling; cap candidate trains at 20
+# Pro tier (2000 req/10min): no client-side per-minute throttling; cap candidate trains at 20
 IRCTC_DEV_REQUESTS_PER_MINUTE = 0
 MAX_TRAINS_TOTAL = int(os.getenv("IRCTC_DEV_MAX_TRAINS_TOTAL", "20"))
 
@@ -124,10 +124,23 @@ GEOCODE_CACHE_TTL_SECONDS = max(
     3600, int(float(os.getenv("GEOCODE_CACHE_DAYS", "30")) * 86400)
 )
 
-# API response caching & CORS
+# API response caching (7 minutes) & CORS
 OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS = max(
-    0, int(os.getenv("OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS", "120"))
+    0, int(os.getenv("OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS", "420"))
 )
+
+# Minimum supported Android app version (blocks v0.7.0 and older)
+MIN_SUPPORTED_APP_VERSION = os.getenv("MIN_SUPPORTED_APP_VERSION", "0.8.0").strip()
+
+# Lightweight anti-abuse captcha (asked once every 5 live searches per client)
+CAPTCHA_ENABLED = os.getenv("CAPTCHA_ENABLED", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+CAPTCHA_INTERVAL_SEARCHES = max(1, int(os.getenv("CAPTCHA_INTERVAL_SEARCHES", "5")))
+CAPTCHA_TTL_SECONDS = 300
 CORS_ORIGINS = [
     o.strip()
     for o in os.getenv(

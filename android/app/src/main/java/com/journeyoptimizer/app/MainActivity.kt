@@ -375,6 +375,30 @@ private fun SukhadYatraScreen(
     var showSearchDock by remember { mutableStateOf(true) }
     var showSummaryDetails by remember { mutableStateOf(false) }
     var bookingWindowWarning by remember { mutableStateOf<String?>(null) }
+    var mandatoryUpdateMessage by remember { mutableStateOf<String?>(null) }
+    var captchaMessage by remember { mutableStateOf<String?>(null) }
+    var captchaChallenge by remember { mutableStateOf<BackendApiClient.CaptchaChallenge?>(null) }
+    var captchaAnswer by remember { mutableStateOf("") }
+    var captchaError by remember { mutableStateOf<String?>(null) }
+    var captchaBusy by remember { mutableStateOf(false) }
+
+    fun loadNewCaptcha(customMsg: String? = null) {
+        scope.launch {
+            captchaBusy = true
+            captchaError = null
+            captchaAnswer = ""
+            if (customMsg != null) captchaMessage = customMsg
+            try {
+                val ch = withContext(Dispatchers.IO) { backendClient.fetchCaptcha() }
+                captchaChallenge = ch
+                if (ch.message.isNotEmpty()) captchaMessage = ch.message
+            } catch (e: Exception) {
+                captchaError = e.message ?: "Could not load captcha."
+            } finally {
+                captchaBusy = false
+            }
+        }
+    }
 
     // Tabs: routes | map | hubs | compare
     var activeTab by remember { mutableStateOf("routes") }
@@ -571,6 +595,14 @@ private fun SukhadYatraScreen(
                 saveJourneyList(context, "recent", recentJourneys)
             } catch (_: CancellationException) {
                 statusText = "Search cancelled."
+            } catch (e: BackendApiClient.UpdateRequiredException) {
+                statusIsError = true
+                statusText = e.message ?: "App update required."
+                mandatoryUpdateMessage = statusText
+            } catch (e: BackendApiClient.CaptchaRequiredException) {
+                statusIsError = false
+                statusText = e.message ?: "Captcha verification required."
+                loadNewCaptcha(statusText)
             } catch (e: Exception) {
                 statusIsError = true
                 statusText = e.message ?: "Search failed."
@@ -1466,6 +1498,81 @@ private fun SukhadYatraScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { availableUpdate = null }) { Text("Later") } }
+        )
+    }
+
+    mandatoryUpdateMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { /* Mandatory update — cannot dismiss */ },
+            title = { Text("Update Required", fontWeight = FontWeight.Bold) },
+            text = { Text(message, fontSize = 13.5.sp) },
+            confirmButton = {
+                Button(onClick = {
+                    val url = "https://github.com/${env.githubRepo.trim().trim('/')}/releases/latest"
+                    AppUpdater.openInBrowser(context, url)
+                }) {
+                    Text("Download New Version")
+                }
+            }
+        )
+    }
+
+    captchaMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!captchaBusy) {
+                    captchaMessage = null
+                    captchaChallenge = null
+                }
+            },
+            title = { Text("Quick Verification", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(msg, fontSize = 12.5.sp, color = p.muted)
+                    val q = captchaChallenge?.question ?: if (captchaBusy) "Loading…" else "Tap New"
+                    Text(q, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = p.text)
+                    OutlinedTextField(
+                        value = captchaAnswer,
+                        onValueChange = { captchaAnswer = it },
+                        label = { Text("Enter answer") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    captchaError?.let { err ->
+                        Text(err, fontSize = 12.sp, color = p.regFg)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !captchaBusy && captchaChallenge != null && captchaAnswer.isNotBlank(),
+                    onClick = {
+                        val ch = captchaChallenge ?: return@Button
+                        scope.launch {
+                            captchaBusy = true
+                            captchaError = null
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    backendClient.verifyCaptcha(ch.challengeId, captchaAnswer)
+                                }
+                                captchaMessage = null
+                                captchaChallenge = null
+                                startSearch()
+                            } catch (e: Exception) {
+                                captchaError = e.message ?: "Incorrect answer."
+                                loadNewCaptcha()
+                            } finally {
+                                captchaBusy = false
+                            }
+                        }
+                    }
+                ) { Text("Verify & Search") }
+            },
+            dismissButton = {
+                TextButton(enabled = !captchaBusy, onClick = { loadNewCaptcha() }) {
+                    Text("New")
+                }
+            }
         )
     }
 

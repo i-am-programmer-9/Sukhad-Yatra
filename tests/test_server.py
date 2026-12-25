@@ -313,6 +313,182 @@ def test_parallel_batch_handles_rate_limit_without_crashing() -> None:
     assert retry_after == 45
 
 
+def test_optimize_cache_7_min_only_caches_non_empty_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from models import CityLocation, OptimizationResult
+
+    monkeypatch.setenv("APP_CLIENT_TOKEN", "tok-cache")
+    monkeypatch.setattr(server, "OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS", 420)
+    server._reset_rate_limiter()
+    tc = TestClient(server.app)
+    headers = {"X-App-Token": "tok-cache"}
+    future_date = (date.today() + timedelta(days=10)).isoformat()
+
+    # 1. Non-empty result -> MISS then HIT
+    payload_ok = {
+        "origin_city": "Ropar",
+        "destination_city": "Lucknow",
+        "travel_date": future_date,
+        "mode_filter": "rail",
+        "use_mock": True,
+    }
+    r1 = tc.post("/api/optimize", json=payload_ok, headers=headers)
+    assert r1.status_code == 200
+    assert r1.headers.get("X-Cache") == "MISS"
+    assert len(r1.json()["routes"]) > 0
+
+    r2 = tc.post("/api/optimize", json=payload_ok, headers=headers)
+    assert r2.status_code == 200
+    assert r2.headers.get("X-Cache") == "HIT"
+
+    # 2. Empty result -> NOT cached (BYPASS both times)
+    calls = 0
+
+    def _empty_result(**_kwargs):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return OptimizationResult(
+            origin_city=CityLocation(name="Ropar", state="Punjab", latitude=30.9, longitude=76.5),
+            destination_city=CityLocation(name="Lucknow", state="UP", latitude=26.8, longitude=80.9),
+            routes=[],
+            included_origin_hubs=[],
+            excluded_origin_hubs=[],
+            included_dest_hubs=[],
+            excluded_dest_hubs=[],
+            days_ahead=10,
+        )
+
+    monkeypatch.setattr(server, "optimize_routes", _empty_result)
+    payload_empty = {
+        "origin_city": "Kanpur",
+        "destination_city": "Kota",
+        "travel_date": future_date,
+        "mode_filter": "rail",
+        "use_mock": True,
+    }
+    e1 = tc.post("/api/optimize", json=payload_empty, headers=headers)
+    e2 = tc.post("/api/optimize", json=payload_empty, headers=headers)
+    assert e1.status_code == 200 and e1.headers.get("X-Cache") == "BYPASS"
+    assert e2.status_code == 200 and e2.headers.get("X-Cache") == "BYPASS"
+    assert calls == 2
+
+
+def test_blocks_v070_android_and_allows_v080(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_CLIENT_TOKEN", "tok-ver")
+    monkeypatch.setattr(server, "CAPTCHA_ENABLED", False)
+    server._reset_rate_limiter()
+    tc = TestClient(server.app)
+    future_date = (date.today() + timedelta(days=10)).isoformat()
+    payload = {
+        "origin_city": "Ropar",
+        "destination_city": "Lucknow",
+        "travel_date": future_date,
+        "mode_filter": "rail",
+        "use_mock": True,
+    }
+
+    # Explicit v0.7.0 -> 426 Upgrade Required
+    r_old = tc.post(
+        "/api/optimize",
+        json=payload,
+        headers={
+            "X-App-Token": "tok-ver",
+            "X-App-Platform": "android",
+            "X-App-Version": "0.7.0",
+        },
+    )
+    assert r_old.status_code == 426
+
+    # Real old APK sending Dalvik User-Agent without version header -> 426
+    r_dalvik = tc.post(
+        "/api/optimize",
+        json=payload,
+        headers={
+            "X-App-Token": "tok-ver",
+            "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 14)",
+        },
+    )
+    assert r_dalvik.status_code == 426
+
+    # New v0.8.0 Android -> 200 OK
+    r_new = tc.post(
+        "/api/optimize",
+        json=payload,
+        headers={
+            "X-App-Token": "tok-ver",
+            "X-App-Platform": "android",
+            "X-App-Version": "0.8.0",
+        },
+    )
+    assert r_new.status_code == 200
+
+
+def test_captcha_triggers_after_5_live_searches_and_resets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from models import CityLocation, OptimizationResult
+
+    monkeypatch.setenv("APP_CLIENT_TOKEN", "tok-cap")
+    monkeypatch.setattr(server, "CAPTCHA_ENABLED", True)
+    monkeypatch.setattr(server, "CAPTCHA_INTERVAL_SEARCHES", 5)
+    monkeypatch.setattr(server, "RATE_LIMIT_PER_MIN", 50)
+    server._reset_rate_limiter()
+
+    def _fake_live(**kwargs):  # type: ignore[no-untyped-def]
+        return OptimizationResult(
+            origin_city=CityLocation(name=kwargs["origin_city"], state="PB", latitude=30.9, longitude=76.5),
+            destination_city=CityLocation(name=kwargs["destination_city"], state="UP", latitude=26.8, longitude=80.9),
+            routes=[],
+            included_origin_hubs=[],
+            excluded_origin_hubs=[],
+            included_dest_hubs=[],
+            excluded_dest_hubs=[],
+            days_ahead=10,
+        )
+
+    monkeypatch.setattr(server, "optimize_routes", _fake_live)
+    tc = TestClient(server.app)
+    headers = {"X-App-Token": "tok-cap", "X-Device-Id": "dev-123"}
+    future_date = (date.today() + timedelta(days=10)).isoformat()
+    payload = {
+        "origin_city": "Ropar",
+        "destination_city": "Lucknow",
+        "travel_date": future_date,
+        "mode_filter": "rail",
+        "use_mock": False,
+    }
+
+    # First 5 live searches pass with no captcha
+    for i in range(5):
+        r = tc.post("/api/optimize", json=payload, headers=headers)
+        assert r.status_code == 200, f"Search {i + 1} failed: {r.text}"
+
+    # 6th search requires captcha with the exact message
+    r6 = tc.post("/api/optimize", json=payload, headers=headers)
+    assert r6.status_code == 428
+    assert r6.json()["detail"] == server.CAPTCHA_MESSAGE
+
+    # Fetch challenge and verify wrong answer fails
+    ch = tc.get("/api/captcha", headers=headers).json()
+    cid = ch["challenge_id"]
+    expected = server._captcha_challenges[cid][0]
+    r_bad = tc.post("/api/captcha/verify", json={"challenge_id": cid, "answer": str(expected + 1)}, headers=headers)
+    assert r_bad.status_code == 400
+
+    # Fetch fresh challenge and submit correct answer -> grants 5 more searches
+    ch2 = tc.get("/api/captcha", headers=headers).json()
+    cid2 = ch2["challenge_id"]
+    expected2 = server._captcha_challenges[cid2][0]
+    r_ok = tc.post("/api/captcha/verify", json={"challenge_id": cid2, "answer": str(expected2)}, headers=headers)
+    assert r_ok.status_code == 200
+    assert r_ok.json()["verified"] is True
+
+    # Next search passes again
+    r7 = tc.post("/api/optimize", json=payload, headers=headers)
+    assert r7.status_code == 200
+
+
 def test_retry_handles_transient_502_and_dns_but_skips_auth_502(tmp_path) -> None:
     import httpx
 

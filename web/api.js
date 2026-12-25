@@ -19,11 +19,42 @@ function getToken() {
   }
 }
 
+function getDeviceId() {
+  try {
+    let id = (localStorage.getItem("sy_device_id") || "").trim();
+    if (!id) {
+      id = (crypto.randomUUID ? crypto.randomUUID() : `web-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+      localStorage.setItem("sy_device_id", id);
+    }
+    return id;
+  } catch {
+    return "";
+  }
+}
+
 function authHeaders(extra = {}) {
   const token = getToken();
-  const headers = { Accept: "application/json", ...extra };
+  const deviceId = getDeviceId();
+  const headers = { Accept: "application/json", "X-App-Platform": "web", ...extra };
   if (token) headers["X-App-Token"] = token;
+  if (deviceId) headers["X-Device-Id"] = deviceId;
   return headers;
+}
+
+export async function fetchCaptcha() {
+  const resp = await fetch("/api/captcha", { headers: authHeaders() });
+  if (!resp.ok) throw new Error(await parseErrorDetail(resp));
+  return resp.json();
+}
+
+export async function verifyCaptcha(challengeId, answer) {
+  const resp = await fetch("/api/captcha/verify", {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ challenge_id: challengeId, answer: String(answer || "").trim() }),
+  });
+  if (!resp.ok) throw new Error(await parseErrorDetail(resp));
+  return resp.json();
 }
 
 async function parseErrorDetail(resp) {

@@ -827,9 +827,86 @@ class BackendApiClient(
         private const val PREFS_NAME = "journey_optimizer_prefs"
         private const val KEY_LAST_CALL_MS = "last_backend_call_ms"
         private const val KEY_CUSTOM_TOKEN = "custom_app_token"
+        private const val KEY_DEVICE_ID = "device_id"
         private const val WAKE_COOLDOWN_MS = 15L * 60L * 1000L
         private const val MAX_HTTP_500_ATTEMPTS = 3
         private val RETRY_BACKOFF_MS = longArrayOf(2000L, 4000L)
+    }
+
+    data class CaptchaChallenge(val challengeId: String, val question: String, val message: String)
+    class CaptchaRequiredException(message: String) : Exception(message)
+    class UpdateRequiredException(message: String) : Exception(message)
+
+    fun getDeviceId(): String {
+        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return ""
+        val existing = prefs.getString(KEY_DEVICE_ID, "").orEmpty()
+        if (existing.isNotEmpty()) return existing
+        val created = java.util.UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_DEVICE_ID, created).apply()
+        return created
+    }
+
+    private fun appVersionName(): String =
+        context?.let { AppUpdater.currentVersionName(it) } ?: "0.8.0"
+
+    private fun applyClientHeaders(conn: HttpURLConnection) {
+        conn.setRequestProperty("Accept", "application/json")
+        conn.setRequestProperty("X-App-Platform", "android")
+        conn.setRequestProperty("X-App-Version", appVersionName())
+        val devId = getDeviceId()
+        if (devId.isNotEmpty()) conn.setRequestProperty("X-Device-Id", devId)
+        val tok = getEffectiveToken()
+        if (tok.isNotEmpty()) conn.setRequestProperty("X-App-Token", tok)
+    }
+
+    fun fetchCaptcha(): CaptchaChallenge {
+        val conn = (URL("${env.backendUrl}/api/captcha").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            applyClientHeaders(this)
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.let { BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText() }.orEmpty()
+            check(code in 200..299) { "Could not load captcha (HTTP $code)" }
+            val json = JSONObject(body)
+            CaptchaChallenge(
+                challengeId = json.optString("challenge_id"),
+                question = json.optString("question"),
+                message = json.optString("message")
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun verifyCaptcha(challengeId: String, answer: String) {
+        val payload = JSONObject().apply {
+            put("challenge_id", challengeId)
+            put("answer", answer.trim())
+        }
+        val conn = (URL("${env.backendUrl}/api/captcha/verify").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("Content-Type", "application/json")
+            applyClientHeaders(this)
+        }
+        try {
+            conn.outputStream.use { os -> os.write(payload.toString().toByteArray(StandardCharsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.let { BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText() }.orEmpty()
+            if (code !in 200..299) {
+                val detail = runCatching { JSONObject(body).optString("detail") }.getOrDefault("")
+                error(detail.ifEmpty { "Captcha verification failed (HTTP $code)" })
+            }
+        } finally {
+            conn.disconnect()
+        }
     }
 
     fun isConfigured(): Boolean = env.backendUrl.isNotEmpty()
@@ -971,11 +1048,7 @@ class BackendApiClient(
                     connectTimeout = 15_000
                     readTimeout = 60_000
                     setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "application/json")
-                    val tok = getEffectiveToken()
-                    if (tok.isNotEmpty()) {
-                        setRequestProperty("X-App-Token", tok)
-                    }
+                    applyClientHeaders(this)
                 }
                 conn.outputStream.use { os -> os.write(bodyBytes) }
                 val code = conn.responseCode
@@ -1103,6 +1176,14 @@ class BackendApiClient(
         val (code, body, msg) = postOptimizeWith500Retry(payload, onRetry = onRetry)
         if (code < 500) {
             recordCallNow()
+        }
+        if (code == 426) {
+            val detail = runCatching { JSONObject(body).optString("detail") }.getOrDefault("")
+            throw UpdateRequiredException(detail.ifEmpty { "Please update Sukhad Yatra to the latest version." })
+        }
+        if (code == 428) {
+            val detail = runCatching { JSONObject(body).optString("detail") }.getOrDefault("")
+            throw CaptchaRequiredException(detail.ifEmpty { "Quick captcha verification required (once every 5 searches)." })
         }
         if (code !in 200..299) {
             val detail = runCatching { JSONObject(body).optString("detail") }.getOrDefault("")

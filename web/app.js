@@ -1,6 +1,6 @@
 // Sukhad Yatra Web App — client state, pan-India autocomplete, route cards, hubs & comparison.
 
-import { fetchMeta, fetchNearbyHubs, optimizeRoutes, searchCities } from "/static/api.js?v=5";
+import { fetchCaptcha, fetchMeta, fetchNearbyHubs, optimizeRoutes, searchCities, verifyCaptcha } from "/static/api.js?v=6";
 import { IndiaAtlasMap } from "/static/map.js?v=5";
 
 const POPULAR_CORRIDORS = [
@@ -1178,7 +1178,12 @@ async function runSearch() {
     });
   } catch (err) {
     if (err && err.name === "AbortError") return;
-    if (err && err.status === 401) {
+    if (err && err.status === 428) {
+      renderBanners([
+        { kind: "warn", text: err.message || "Quick captcha verification required (once every 5 searches)." },
+      ]);
+      openCaptchaFlow(err.message);
+    } else if (err && err.status === 401) {
       renderBanners([
         { kind: "error", text: "Unauthorized: enter your APP_CLIENT_TOKEN in Settings to search." },
       ]);
@@ -1706,6 +1711,61 @@ async function init() {
   // Register lightweight service worker for offline shell
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+}
+
+let activeCaptchaChallengeId = "";
+
+async function refreshCaptchaChallenge(customMessage = "") {
+  const msgEl = $("captchaMessage");
+  const qEl = $("captchaQuestion");
+  const errEl = $("captchaError");
+  const ansEl = $("captchaAnswer");
+  if (customMessage) msgEl.textContent = customMessage;
+  errEl.classList.add("hidden");
+  ansEl.value = "";
+  qEl.textContent = "Loading…";
+  try {
+    const ch = await fetchCaptcha();
+    activeCaptchaChallengeId = ch.challenge_id || "";
+    if (ch.message) msgEl.textContent = ch.message;
+    qEl.textContent = ch.question || "";
+    ansEl.focus();
+  } catch (err) {
+    errEl.textContent = err.message || "Could not load captcha.";
+    errEl.classList.remove("hidden");
+  }
+}
+
+function openCaptchaFlow(customMessage = "") {
+  openModal("captchaModal");
+  refreshCaptchaChallenge(customMessage);
+  const submitBtn = $("btnCaptchaSubmit");
+  const refreshBtn = $("btnCaptchaRefresh");
+  const ansEl = $("captchaAnswer");
+  const errEl = $("captchaError");
+  if (!submitBtn.dataset.bound) {
+    submitBtn.dataset.bound = "1";
+    const doVerify = async () => {
+      errEl.classList.add("hidden");
+      try {
+        await verifyCaptcha(activeCaptchaChallengeId, ansEl.value);
+        closeModal("captchaModal");
+        runSearch();
+      } catch (err) {
+        errEl.textContent = err.message || "Incorrect answer.";
+        errEl.classList.remove("hidden");
+        refreshCaptchaChallenge();
+      }
+    };
+    submitBtn.addEventListener("click", doVerify);
+    refreshBtn.addEventListener("click", () => refreshCaptchaChallenge());
+    ansEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        doVerify();
+      }
+    });
   }
 }
 

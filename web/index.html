@@ -410,6 +410,28 @@
     </div>
   </div>
 
+  <!-- Captcha Verification Modal (shown once every 5 live searches) -->
+  <div class="modal-backdrop hidden" id="captchaModal" role="dialog" aria-modal="true" aria-labelledby="captchaTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="captchaTitle">Quick Verification</h2>
+        <button type="button" class="icon-btn" data-close-modal="captchaModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-sm" id="captchaMessage">We're sorry for this to ruin experience, but we've to do this to prevent against attacks or unwanted data exploitation. Captcha will only be asked for once every 5 searches</p>
+        <div class="setting-block">
+          <strong id="captchaQuestion" style="font-size: 18px; display: block; margin-bottom: 8px;">…</strong>
+          <input type="text" inputmode="numeric" id="captchaAnswer" class="text-input" placeholder="Enter answer" autocomplete="off" />
+          <p class="muted-sm hidden" id="captchaError" style="color: #dc2626; margin-top: 6px;"></p>
+        </div>
+        <div class="setting-block" style="display: flex; gap: 8px; justify-content: flex-end;">
+          <button type="button" class="btn-secondary" id="btnCaptchaRefresh">New</button>
+          <button type="button" class="btn-primary" id="btnCaptchaSubmit">Verify &amp; Search</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Saved / History Modal -->
   <div class="modal-backdrop hidden" id="savedModal" role="dialog" aria-modal="true" aria-labelledby="savedTitle">
     <div class="modal-card">

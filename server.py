@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 import secrets
 import threading
 import time
@@ -23,6 +24,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from config import (
+    CAPTCHA_ENABLED,
+    CAPTCHA_INTERVAL_SEARCHES,
+    CAPTCHA_TTL_SECONDS,
     CORS_ORIGINS,
     DEFAULT_DEST_RADIUS_KM,
     DEFAULT_DESTINATION_CITY,
@@ -32,6 +36,7 @@ from config import (
     LOCAL_TRANSFER_RATE_PER_KM,
     MAX_RAIL_PAIRS,
     MAX_TRAINS_TOTAL,
+    MIN_SUPPORTED_APP_VERSION,
     OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS,
     TRAIN_BOOKING_WINDOW_DAYS,
     WEB_DIR,
@@ -106,14 +111,84 @@ _OPTIMIZE_CACHE_MAX = 128
 _optimize_cache_lock = threading.Lock()
 _optimize_cache: OrderedDict[str, tuple[float, dict[str, object]]] = OrderedDict()
 
+CAPTCHA_MESSAGE = (
+    "We're sorry for this to ruin experience, but we've to do this to prevent "
+    "against attacks or unwanted data exploitation. Captcha will only be asked "
+    "for once every 5 searches"
+)
+_captcha_lock = threading.Lock()
+_client_search_counts: dict[str, int] = {}
+_captcha_challenges: dict[str, tuple[int, float, str]] = {}
+
 
 def _reset_rate_limiter() -> None:
-    """Clear in-memory rate limit buckets and optimize response cache (used by tests)."""
+    """Clear in-memory rate limit buckets, captcha state, and optimize cache (used by tests)."""
     with _rate_lock:
         _request_times.clear()
         _city_search_times.clear()
     with _optimize_cache_lock:
         _optimize_cache.clear()
+    with _captcha_lock:
+        _client_search_counts.clear()
+        _captcha_challenges.clear()
+
+
+def _parse_version_tuple(raw: str) -> tuple[int, ...]:
+    cleaned = raw.strip().lstrip("vV").split("-", 1)[0]
+    parts: list[int] = []
+    for piece in cleaned.split("."):
+        try:
+            parts.append(int(piece))
+        except ValueError:
+            parts.append(0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _get_client_ip(request: Request) -> str:
+    fwd = (request.headers.get("x-forwarded-for") or "").strip()
+    if fwd:
+        return fwd.split(",", 1)[0].strip() or "unknown"
+    return request.client.host if request.client else "unknown"
+
+
+def _get_client_key(request: Request, x_device_id: str | None = None) -> str:
+    dev = (x_device_id or "").strip()
+    if dev:
+        return f"dev:{dev[:64]}"
+    return f"ip:{_get_client_ip(request)}"
+
+
+def _enforce_min_app_version(
+    request: Request,
+    x_app_platform: str | None = None,
+    x_app_version: str | None = None,
+) -> None:
+    """Block outdated Android APKs (e.g. v0.7.0 and older) with HTTP 426 Upgrade Required."""
+    platform = (x_app_platform or "").strip().lower()
+    version = (x_app_version or "").strip()
+    ua = (request.headers.get("user-agent") or "").lower()
+    is_android = platform == "android" or "dalvik/" in ua
+    min_ver = _parse_version_tuple(MIN_SUPPORTED_APP_VERSION)
+
+    if version:
+        if _parse_version_tuple(version) < min_ver:
+            raise HTTPException(
+                status_code=426,
+                detail=(
+                    f"Version {version} is no longer supported. "
+                    f"Please update to v{MIN_SUPPORTED_APP_VERSION} or newer from GitHub Releases."
+                ),
+            )
+    elif is_android:
+        raise HTTPException(
+            status_code=426,
+            detail=(
+                f"Your app version is no longer supported. "
+                f"Please download v{MIN_SUPPORTED_APP_VERSION} or newer from GitHub Releases."
+            ),
+        )
 
 
 def _prune_rate_buckets(store: dict[str, deque[float]], cutoff: float) -> None:
@@ -159,7 +234,7 @@ def _verify_client_and_rate_limit(
     x_app_token: str | None = Header(default=None, alias="X-App-Token"),
 ) -> None:
     _check_token(x_app_token)
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _get_client_ip(request)
     _enforce_bucket(_request_times, client_ip, RATE_LIMIT_PER_MIN)
 
 
@@ -168,7 +243,7 @@ def _verify_client_and_search_rate_limit(
     x_app_token: str | None = Header(default=None, alias="X-App-Token"),
 ) -> None:
     _check_token(x_app_token)
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _get_client_ip(request)
     _enforce_bucket(_city_search_times, client_ip, CITY_SEARCH_RATE_LIMIT_PER_MIN)
 
 
@@ -367,13 +442,88 @@ def nearby_hubs(
     return out
 
 
+class CaptchaVerifyRequest(BaseModel):
+    challenge_id: str = Field(..., min_length=4, max_length=128)
+    answer: str = Field(..., min_length=1, max_length=16)
+
+
+@app.get("/api/captcha")
+def get_captcha_challenge(
+    request: Request,
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
+) -> dict[str, str]:
+    client_key = _get_client_key(request, x_device_id)
+    now = time.monotonic()
+    with _captcha_lock:
+        stale = [cid for cid, (_, exp, _) in _captcha_challenges.items() if exp <= now]
+        for cid in stale:
+            _captcha_challenges.pop(cid, None)
+        a = random.randint(3, 18)
+        b = random.randint(2, 12)
+        if random.random() < 0.5 and a > b:
+            question = f"{a} − {b} = ?"
+            expected = a - b
+        else:
+            question = f"{a} + {b} = ?"
+            expected = a + b
+        cid = secrets.token_urlsafe(16)
+        _captcha_challenges[cid] = (expected, now + CAPTCHA_TTL_SECONDS, client_key)
+    return {
+        "challenge_id": cid,
+        "question": question,
+        "message": CAPTCHA_MESSAGE,
+    }
+
+
+@app.post("/api/captcha/verify")
+def verify_captcha_challenge(
+    body: CaptchaVerifyRequest,
+    request: Request,
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
+) -> dict[str, object]:
+    client_key = _get_client_key(request, x_device_id)
+    now = time.monotonic()
+    try:
+        user_val = int(body.answer.strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Please enter a valid number.") from exc
+
+    with _captcha_lock:
+        entry = _captcha_challenges.pop(body.challenge_id.strip(), None)
+        if entry is None:
+            raise HTTPException(status_code=400, detail="Captcha expired or already used. Please refresh.")
+        expected, expires_at, issued_for = entry
+        if expires_at <= now or issued_for != client_key:
+            raise HTTPException(status_code=400, detail="Captcha expired. Please try again.")
+        if user_val != expected:
+            raise HTTPException(status_code=400, detail="Incorrect answer. Please try again.")
+        _client_search_counts[client_key] = 0
+    return {"verified": True, "searches_granted": CAPTCHA_INTERVAL_SEARCHES}
+
+
 @app.post("/api/optimize", dependencies=[Depends(_verify_client_and_rate_limit)])
-def optimize_endpoint(req: OptimizeRequest, response: Response) -> dict[str, object]:
+def optimize_endpoint(
+    req: OptimizeRequest,
+    request: Request,
+    response: Response,
+    x_app_platform: str | None = Header(default=None, alias="X-App-Platform"),
+    x_app_version: str | None = Header(default=None, alias="X-App-Version"),
+    x_device_id: str | None = Header(default=None, alias="X-Device-Id"),
+) -> dict[str, object]:
+    _enforce_min_app_version(request, x_app_platform=x_app_platform, x_app_version=x_app_version)
+
     cache_key = _optimize_cache_key(req)
     cached_payload = _cache_get(cache_key)
     if cached_payload is not None:
         response.headers["X-Cache"] = "HIT"
         return cached_payload
+
+    client_key = _get_client_key(request, x_device_id)
+    if CAPTCHA_ENABLED and not req.use_mock:
+        with _captcha_lock:
+            used = _client_search_counts.get(client_key, 0)
+            if used >= CAPTCHA_INTERVAL_SEARCHES:
+                raise HTTPException(status_code=428, detail=CAPTCHA_MESSAGE)
 
     pref_classes = (
         tuple(c.strip().upper() for c in req.preferred_classes if c.strip())
@@ -414,8 +564,14 @@ def optimize_endpoint(req: OptimizeRequest, response: Response) -> dict[str, obj
         raise HTTPException(status_code=500, detail=safe_msg) from exc
 
     payload = result.model_dump(mode="json")
-    _cache_set(cache_key, payload)
-    response.headers["X-Cache"] = "MISS"
+    if CAPTCHA_ENABLED and not req.use_mock:
+        with _captcha_lock:
+            _client_search_counts[client_key] = _client_search_counts.get(client_key, 0) + 1
+    if result.routes:
+        _cache_set(cache_key, payload)
+        response.headers["X-Cache"] = "MISS"
+    else:
+        response.headers["X-Cache"] = "BYPASS"
     return payload
 
 
