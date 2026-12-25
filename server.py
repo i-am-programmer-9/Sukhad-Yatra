@@ -577,10 +577,14 @@ def optimize_endpoint(
 
 # Serve the redesigned Sukhad Yatra web app from web/ when present
 _WEB_ROOT = Path(WEB_DIR)
+_ROOT_INDEX = _WEB_ROOT.parent / "index.html"
 if _WEB_ROOT.is_dir():
+    def _index_file() -> Path:
+        return _ROOT_INDEX if _ROOT_INDEX.is_file() else _WEB_ROOT / "index.html"
+
     @app.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:
-        return FileResponse(_WEB_ROOT / "index.html")
+        return FileResponse(_index_file())
 
     @app.get("/manifest.json", include_in_schema=False)
     def serve_manifest() -> FileResponse:
@@ -599,6 +603,7 @@ if _WEB_ROOT.is_dir():
         return FileResponse(_WEB_ROOT / "icon.svg", media_type="image/svg+xml")
 
     app.mount("/static", StaticFiles(directory=str(_WEB_ROOT)), name="static")
+    app.mount("/web", StaticFiles(directory=str(_WEB_ROOT)), name="web")
 
     @app.get("/{asset_name}", include_in_schema=False)
     def serve_spa_or_root_asset(asset_name: str) -> Response:
@@ -611,4 +616,4 @@ if _WEB_ROOT.is_dir():
             return FileResponse(candidate)
         if asset_name.startswith("api/"):
             return JSONResponse({"detail": "Not found"}, status_code=404)
-        return FileResponse(_WEB_ROOT / "index.html")
+        return FileResponse(_index_file())
