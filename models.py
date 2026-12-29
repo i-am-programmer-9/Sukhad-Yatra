@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 TransportMode = Literal["rail", "flight"]
-PreferenceMode = Literal["balanced", "cheapest", "fastest", "reliable"]
+PreferenceMode = Literal["balanced", "cheapest", "fastest", "reliable", "departure"]
 AvailabilityType = Literal["AVL", "CNF", "RAC", "GNWL", "RLWL", "PQWL", "TQWL", "WL", "REGRET"]
 
 

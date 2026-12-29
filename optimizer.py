@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Literal
 
 from config import (
+    BALANCED_NO_TIME_WEIGHTS,
     DEFAULT_DEST_RADIUS_KM,
     DEFAULT_DESTINATION_CITY,
     DEFAULT_ORIGIN_CITY,
@@ -545,21 +546,36 @@ def score_routes(
     dep_before_min = _parse_optional_hhmm(depart_before)
     arr_after_min = _parse_optional_hhmm(arrive_after)
     arr_before_min = _parse_optional_hhmm(arrive_before)
-    has_window = any(
-        x is not None for x in (dep_after_min, dep_before_min, arr_after_min, arr_before_min)
-    )
+    has_dep = dep_after_min is not None or dep_before_min is not None
+    has_arr = arr_after_min is not None or arr_before_min is not None
+    has_window = has_dep or has_arr
 
-    weights = PREFERENCE_WEIGHTS[preference]
+    if preference == "balanced" and not has_window:
+        weights = BALANCED_NO_TIME_WEIGHTS
+    else:
+        weights = PREFERENCE_WEIGHTS[preference]
+
+    if has_dep and has_arr:
+        w_dep = 0.10 if preference == "balanced" else weights["schedule"] * 0.40
+        w_arr = 0.15 if preference == "balanced" else weights["schedule"] * 0.60
+    elif has_dep:
+        w_dep = weights["schedule"]
+        w_arr = 0.0
+    elif has_arr:
+        w_dep = 0.0
+        w_arr = weights["schedule"]
+    else:
+        w_dep = 0.0
+        w_arr = 0.0
+
     min_cost = min(route.total_cost_inr for route in candidates)
     max_cost = max(route.total_cost_inr for route in candidates)
     min_time = min(route.total_duration_minutes for route in candidates)
     max_time = max(route.total_duration_minutes for route in candidates)
 
-    scored: list[RouteOption] = []
+    # Precompute circular minutes off target for dynamic per-minute normalization
+    route_schedule_meta: list[tuple[RouteOption, int, int, int, int]] = []
     for route in candidates:
-        norm_cost = _normalize(route.total_cost_inr, min_cost, max_cost)
-        norm_time = _normalize(float(route.total_duration_minutes), float(min_time), float(max_time))
-
         dep_m = _parse_hhmm_minutes(route.transit_leg.departure_time)
         arr_str = (
             route.connecting_leg.arrival_time
@@ -567,13 +583,33 @@ def score_routes(
             else route.transit_leg.arrival_time
         )
         arr_m = _parse_hhmm_minutes(arr_str)
-
         dep_out = _minutes_outside_window(dep_m, dep_after_min, dep_before_min)
         arr_out = _minutes_outside_window(arr_m, arr_after_min, arr_before_min)
-        total_out = dep_out + arr_out
-        win_match = total_out == 0
-        # Soft penalty grows sharply beyond 30m outside requested window (capped at 1.2)
-        win_penalty = round(min(1.2, (total_out / 180.0)), 4) if has_window and total_out > 0 else 0.0
+        route_schedule_meta.append((route, dep_m, arr_m, dep_out, arr_out))
+
+    min_dep_out = min(item[3] for item in route_schedule_meta)
+    max_dep_out = max(item[3] for item in route_schedule_meta)
+    min_arr_out = min(item[4] for item in route_schedule_meta)
+    max_arr_out = max(item[4] for item in route_schedule_meta)
+
+    scored: list[RouteOption] = []
+    for route, dep_m, arr_m, dep_out, arr_out in route_schedule_meta:
+        norm_cost = _normalize(route.total_cost_inr, min_cost, max_cost)
+        norm_time = _normalize(float(route.total_duration_minutes), float(min_time), float(max_time))
+
+        win_match = (dep_out + arr_out) == 0
+        # Smooth dynamic per-minute penalty normalized independently for dep and arr
+        norm_dep = (
+            _normalize(float(dep_out), float(min_dep_out), float(max_dep_out))
+            if has_dep
+            else 0.0
+        )
+        norm_arr = (
+            _normalize(float(arr_out), float(min_arr_out), float(max_arr_out))
+            if has_arr
+            else 0.0
+        )
+        win_penalty = round(w_dep * norm_dep + w_arr * norm_arr, 4)
 
         overnight_bonus = 0.0
         if prefer_overnight:
@@ -605,7 +641,6 @@ def score_routes(
     scored.sort(
         key=lambda r: (
             0 if r.transfer_hub is None else 1,
-            0 if r.time_window_match else 1,
             r.score,
             r.total_cost_inr,
             r.total_duration_minutes,
@@ -1604,12 +1639,14 @@ def optimize_routes(
                 filtered_unviable += 1
 
     rail_count = sum(1 for r in candidates if r.transit_leg.mode == "rail")
+    two_part_searched = False
     if (
         rail_count < MIN_RAIL_RESULTS
         and trains_within_window
         and effective_mode_filter != "flight"
         and rail_ready
     ):
+        two_part_searched = True
         two_part_added, two_part_filtered = _search_two_part_rail_routes(
             origin_coords=origin_coords,
             dest_coords=dest_coords,
@@ -1639,16 +1676,50 @@ def optimize_routes(
 
     rail_count = sum(1 for r in candidates if r.transit_leg.mode == "rail")
     if rail_count < MIN_RAIL_RESULTS and wl_fallback_rail:
-        wl_fallback_rail.sort(
-            key=lambda r: (r.waitlist_penalty, r.total_duration_minutes, r.total_cost_inr)
-        )
-        needed = MIN_RAIL_RESULTS - rail_count
-        restored = wl_fallback_rail[:needed]
-        candidates.extend(restored)
-        filtered_unviable = max(0, filtered_unviable - len(restored))
-        warnings.append(
-            f"Relaxed waitlist limits for {len(restored)} option(s) to ensure at least {MIN_RAIL_RESULTS} rail results."
-        )
+        if (
+            not two_part_searched
+            and trains_within_window
+            and effective_mode_filter != "flight"
+            and rail_ready
+        ):
+            two_part_added, two_part_filtered = _search_two_part_rail_routes(
+                origin_coords=origin_coords,
+                dest_coords=dest_coords,
+                origin_loc_name=origin_loc.name,
+                dest_loc_name=dest_loc.name,
+                included_origins=included_origins,
+                included_dests=included_dests,
+                all_hubs=all_hubs,
+                query_date=query_date,
+                ref_date=ref_date,
+                trains=trains,
+                get_transfers=_get_transfers,
+                effective_classes=effective_classes,
+                max_classes_per_train=max_classes_per_train,
+                strict_classes=strict_classes,
+                max_budget_inr=max_budget_inr,
+                max_trains_total=max_trains_total,
+                pace_rate_limit=pace_rate_limit,
+                candidates=candidates,
+                wl_fallback_rail=wl_fallback_rail,
+            )
+            filtered_unviable += two_part_filtered
+            if two_part_added > 0:
+                warnings.append(
+                    f"Relaxed WL needed; added {two_part_added} broken 2-part rail route(s) via major hubs (≥{MIN_CONNECTING_BUFFER_MINUTES}m buffer)."
+                )
+            rail_count = sum(1 for r in candidates if r.transit_leg.mode == "rail")
+        if rail_count < MIN_RAIL_RESULTS:
+            wl_fallback_rail.sort(
+                key=lambda r: (r.waitlist_penalty, r.total_duration_minutes, r.total_cost_inr)
+            )
+            needed = MIN_RAIL_RESULTS - rail_count
+            restored = wl_fallback_rail[:needed]
+            candidates.extend(restored)
+            filtered_unviable = max(0, filtered_unviable - len(restored))
+            warnings.append(
+                f"Relaxed waitlist limits for {len(restored)} option(s) to ensure at least {MIN_RAIL_RESULTS} rail results."
+            )
 
     if filtered_unviable > 0:
         warnings.append(

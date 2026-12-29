@@ -4,7 +4,8 @@ enum class PreferenceMode(val id: String, val label: String) {
     BALANCED("balanced", "Balanced"),
     CHEAPEST("cheapest", "Cheapest"),
     FASTEST("fastest", "Fastest"),
-    RELIABLE("reliable", "Reliable");
+    RELIABLE("reliable", "Reliable"),
+    DEPARTURE("departure", "Dep Time");
 
     companion object {
         fun fromId(raw: String): PreferenceMode =

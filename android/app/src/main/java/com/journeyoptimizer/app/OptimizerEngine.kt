@@ -15,7 +15,7 @@ object OptimizerEngine {
     const val DEFAULT_MAX_TRAINS_TOTAL = 20
     const val MIN_CONNECTING_BUFFER_MINUTES = 90
     const val MAX_CONNECTING_WAIT_MINUTES = 720
-    const val MIN_RAIL_RESULTS = 6
+    const val MIN_RAIL_RESULTS = 8
 
     private val TIER_PRIORITY = mapOf("major" to 0, "airport" to 0, "junction" to 1, "regional" to 2)
     private val WL_QUOTA_MULTIPLIERS = mapOf(
@@ -30,7 +30,8 @@ object OptimizerEngine {
         PreferenceMode.BALANCED to listOf("3A", "SL", "2A", "CC", "3E"),
         PreferenceMode.CHEAPEST to listOf("SL", "2S", "3E", "3A", "CC"),
         PreferenceMode.FASTEST to listOf("CC", "EC", "3A", "2A", "1A"),
-        PreferenceMode.RELIABLE to listOf("3A", "2A", "1A", "CC", "SL")
+        PreferenceMode.RELIABLE to listOf("3A", "2A", "1A", "CC", "SL"),
+        PreferenceMode.DEPARTURE to listOf("3A", "SL", "2A", "CC", "3E")
     )
 
     fun parseClassChoice(choice: String): Triple<List<String>?, Int?, Boolean> {
@@ -493,17 +494,30 @@ object OptimizerEngine {
         timeWindow: TimeWindowConfig = TimeWindowConfig()
     ): List<RouteOption> {
         if (candidates.isEmpty()) return emptyList()
-        val (wCost, wTime, wWl) = when (preference) {
-            PreferenceMode.BALANCED -> Triple(0.35, 0.35, 0.30)
-            PreferenceMode.CHEAPEST -> Triple(0.60, 0.15, 0.25)
-            PreferenceMode.FASTEST -> Triple(0.15, 0.65, 0.20)
-            PreferenceMode.RELIABLE -> Triple(0.25, 0.20, 0.55)
-        }
         val depAfterMin = parseOptionalHhmm(timeWindow.departAfter)
         val depBeforeMin = parseOptionalHhmm(timeWindow.departBefore)
         val arrAfterMin = parseOptionalHhmm(timeWindow.arriveAfter)
         val arrBeforeMin = parseOptionalHhmm(timeWindow.arriveBefore)
-        val hasWindow = depAfterMin != null || depBeforeMin != null || arrAfterMin != null || arrBeforeMin != null
+        val hasDep = depAfterMin != null || depBeforeMin != null
+        val hasArr = arrAfterMin != null || arrBeforeMin != null
+        val hasWindow = hasDep || hasArr
+
+        // (waitlist, time, cost, schedule)
+        // Balanced (with dep/arr): 0.35 / 0.25 / 0.15 / 0.25 (dep 0.10 / arr 0.15 if both)
+        // Balanced (no dep/arr):   0.40 / 0.35 / 0.25 / 0.00
+        val (wWl, wTime, wCost, wSched) = when (preference) {
+            PreferenceMode.BALANCED -> if (hasWindow) listOf(0.35, 0.25, 0.15, 0.25) else listOf(0.40, 0.35, 0.25, 0.0)
+            PreferenceMode.CHEAPEST -> listOf(0.28, 0.12, 0.50, 0.10)
+            PreferenceMode.FASTEST -> listOf(0.28, 0.52, 0.10, 0.10)
+            PreferenceMode.RELIABLE -> listOf(0.63, 0.15, 0.12, 0.10)
+            PreferenceMode.DEPARTURE -> listOf(0.20, 0.15, 0.10, 0.55)
+        }
+        val (wDep, wArr) = when {
+            hasDep && hasArr -> if (preference == PreferenceMode.BALANCED) Pair(0.10, 0.15) else Pair(wSched * 0.40, wSched * 0.60)
+            hasDep -> Pair(wSched, 0.0)
+            hasArr -> Pair(0.0, wSched)
+            else -> Pair(0.0, 0.0)
+        }
 
         val minCost = candidates.minOf { it.totalCostInr }
         val maxCost = candidates.maxOf { it.totalCostInr }
@@ -511,13 +525,26 @@ object OptimizerEngine {
         val maxTime = candidates.maxOf { it.totalDurationMinutes.toDouble() }
         fun norm(v: Double, lo: Double, hi: Double) = if (hi <= lo) 0.0 else (v - lo) / (hi - lo)
 
-        val scored = candidates.map { r ->
+        val meta = candidates.map { r ->
             val depM = parseHhmmMinutes(r.transitLeg.departureTime)
             val arrM = parseHhmmMinutes(r.connectingLeg?.arrivalTime ?: r.transitLeg.arrivalTime)
-            val totalOut = minutesOutsideWindow(depM, depAfterMin, depBeforeMin) +
-                minutesOutsideWindow(arrM, arrAfterMin, arrBeforeMin)
-            val winMatch = totalOut == 0
-            val winPenalty = if (hasWindow && totalOut > 0) min(1.2, totalOut / 180.0) else 0.0
+            val depOut = minutesOutsideWindow(depM, depAfterMin, depBeforeMin)
+            val arrOut = minutesOutsideWindow(arrM, arrAfterMin, arrBeforeMin)
+            Triple(r, Pair(depM, arrM), Pair(depOut, arrOut))
+        }
+        val minDepOut = meta.minOf { it.third.first }.toDouble()
+        val maxDepOut = meta.maxOf { it.third.first }.toDouble()
+        val minArrOut = meta.minOf { it.third.second }.toDouble()
+        val maxArrOut = meta.maxOf { it.third.second }.toDouble()
+
+        val scored = meta.map { (r, times, outs) ->
+            val (depM, arrM) = times
+            val (depOut, arrOut) = outs
+            val winMatch = (depOut + arrOut) == 0
+            // Smooth dynamic per-minute penalty normalized independently for dep and arr
+            val normDep = if (hasDep) norm(depOut.toDouble(), minDepOut, maxDepOut) else 0.0
+            val normArr = if (hasArr) norm(arrOut.toDouble(), minArrOut, maxArrOut) else 0.0
+            val winPenalty = wDep * normDep + wArr * normArr
             val overnightBonus = if (timeWindow.preferOvernight) {
                 val dh = depM / 60
                 val ah = arrM / 60
@@ -545,7 +572,6 @@ object OptimizerEngine {
         }.sortedWith(
             compareBy(
                 { if (it.transferHub == null) 0 else 1 },
-                { if (it.timeWindowMatch) 0 else 1 },
                 { it.score },
                 { it.totalCostInr },
                 { it.totalDurationMinutes }
@@ -760,7 +786,7 @@ object OptimizerEngine {
             }
         }
 
-        // 2-part broken rail fallback when direct viable rail routes < 6
+        // 2-part broken rail fallback when direct viable rail routes < 8 (or WL relaxation would be needed)
         val directRailCount = candidates.count { it.transitLeg.mode == TransportMode.RAIL }
         if (directRailCount < MIN_RAIL_RESULTS && trainsWithinWindow && wantRail && railReady) {
             val origRail = incOrigin

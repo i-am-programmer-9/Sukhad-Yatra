@@ -242,6 +242,8 @@ def fetch_routes_from_backend(
     retry_delays: tuple[float, ...] = BACKEND_RETRY_BACKOFF_SECONDS,
     state_path: Path = BACKEND_STATE_PATH,
     on_retry: Callable[[int, int], None] | None = None,
+    depart_after: str | None = None,
+    arrive_before: str | None = None,
 ) -> OptimizationResult:
     """Call POST {backend_url}/api/optimize (retrying up to 3 total attempts on HTTP 500)."""
     url = f"{backend_url.rstrip('/')}/api/optimize"
@@ -260,6 +262,8 @@ def fetch_routes_from_backend(
         "preferred_classes": list(preferred_classes) if preferred_classes else None,
         "max_classes_per_train": max_classes_per_train,
         "strict_classes": strict_classes,
+        "depart_after": depart_after or None,
+        "arrive_before": arrive_before or None,
         "max_rail_pairs": max_rail_pairs,
         "max_trains_total": max_trains_total,
         "use_mock": use_mock,
@@ -2617,6 +2621,144 @@ class ResultsTable(ttk.Frame):
         return "break"
 
 
+class TimePickerDialog(tk.Toplevel):
+    """Compact clock-like 24-hour time picker dialog (optional, supports Clear)."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        title: str,
+        initial_time: str,
+        palette: dict[str, str],
+        on_select: Callable[[str], None],
+    ) -> None:
+        super().__init__(parent)
+        self.title(title)
+        self.transient(parent)  # type: ignore[arg-type]
+        self.grab_set()
+        self.resizable(False, False)
+        self.configure(bg=palette["bg"])
+
+        self._palette = palette
+        self._on_select = on_select
+        self._hour = 9
+        self._minute = 0
+        raw = initial_time.strip()
+        if ":" in raw:
+            parts = raw.split(":", 1)
+            if parts[0].isdigit() and parts[1][:2].isdigit():
+                self._hour = max(0, min(23, int(parts[0])))
+                self._minute = max(0, min(59, int(parts[1][:2])))
+
+        container = ttk.Frame(self, padding=14)
+        container.pack(fill=tk.BOTH, expand=True)
+
+        self._readout = tk.Label(
+            container,
+            text=f"{self._hour:02d}:{self._minute:02d}",
+            bg=palette["surface_alt"],
+            fg=palette["accent"],
+            font=_gui_font(22, bold=True),
+            padx=18,
+            pady=8,
+        )
+        self._readout.pack(fill=tk.X, pady=(0, 10))
+
+        tk.Label(
+            container, text="Hour (24h)", bg=palette["bg"], fg=palette["muted"], font=_gui_font(9, bold=True)
+        ).pack(anchor=tk.W)
+        hour_grid = tk.Frame(container, bg=palette["bg"])
+        hour_grid.pack(pady=(4, 10))
+        self._hour_btns: dict[int, tk.Button] = {}
+        for h in range(24):
+            btn = tk.Button(
+                hour_grid,
+                text=f"{h:02d}",
+                width=3,
+                relief=tk.FLAT,
+                bd=0,
+                cursor="hand2",
+                font=_gui_font(9, bold=True),
+                command=lambda val=h: self._set_hour(val),
+            )
+            btn.grid(row=h // 6, column=h % 6, padx=2, pady=2)
+            self._hour_btns[h] = btn
+
+        tk.Label(
+            container, text="Minute", bg=palette["bg"], fg=palette["muted"], font=_gui_font(9, bold=True)
+        ).pack(anchor=tk.W)
+        min_row = tk.Frame(container, bg=palette["bg"])
+        min_row.pack(fill=tk.X, pady=(4, 12))
+        self._min_btns: dict[int, tk.Button] = {}
+        for m in (0, 15, 30, 45):
+            btn = tk.Button(
+                min_row,
+                text=f":{m:02d}",
+                width=6,
+                relief=tk.FLAT,
+                bd=0,
+                cursor="hand2",
+                font=_gui_font(10, bold=True),
+                command=lambda val=m: self._set_minute(val),
+            )
+            btn.pack(side=tk.LEFT, padx=3)
+            self._min_btns[m] = btn
+
+        footer = tk.Frame(container, bg=palette["bg"])
+        footer.pack(fill=tk.X)
+        RoundedButton(
+            footer, text="Clear", padx=12, pady=5, radius=8,
+            command=self._clear, palette=palette, surface_key="bg"
+        ).pack(side=tk.LEFT)
+        RoundedButton(
+            footer, text="Set Time", padx=14, pady=5, radius=8, accent=True,
+            command=self._confirm, palette=palette, surface_key="bg"
+        ).pack(side=tk.RIGHT, padx=(6, 0))
+        RoundedButton(
+            footer, text="Cancel", padx=10, pady=5, radius=8,
+            command=self.destroy, palette=palette, surface_key="bg"
+        ).pack(side=tk.RIGHT)
+
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self._refresh()
+
+    def _set_hour(self, h: int) -> None:
+        self._hour = h
+        self._refresh()
+
+    def _set_minute(self, m: int) -> None:
+        self._minute = m
+        self._refresh()
+
+    def _refresh(self) -> None:
+        p = self._palette
+        self._readout.configure(text=f"{self._hour:02d}:{self._minute:02d}")
+        for h, btn in self._hour_btns.items():
+            sel = h == self._hour
+            btn.configure(
+                bg=p["accent"] if sel else p["button_bg"],
+                fg=p["accent_fg"] if sel else p["fg"],
+                activebackground=p["accent_active"],
+                activeforeground=p["accent_fg"],
+            )
+        for m, btn in self._min_btns.items():
+            sel = m == self._minute
+            btn.configure(
+                bg=p["accent"] if sel else p["button_bg"],
+                fg=p["accent_fg"] if sel else p["fg"],
+                activebackground=p["accent_active"],
+                activeforeground=p["accent_fg"],
+            )
+
+    def _clear(self) -> None:
+        self._on_select("")
+        self.destroy()
+
+    def _confirm(self) -> None:
+        self._on_select(f"{self._hour:02d}:{self._minute:02d}")
+        self.destroy()
+
+
 class CalendarDialog(tk.Toplevel):
     """Modal calendar date picker dialog using Python's stdlib calendar."""
 
@@ -2746,11 +2888,11 @@ class JourneyOptimizerApp:
         self.root.geometry("1360x820")
         self.root.minsize(980, 620)
 
-        self._theme_name = "light"
+        self._theme_name = "dark"
         self._show_map_panel = True
         self._show_results_panel = True
         self._has_searched = False
-        self.theme_btn_var = tk.StringVar(value="🌙 Night")
+        self.theme_btn_var = tk.StringVar(value="☀ Day")
         self.map_toggle_var = tk.StringVar(value="Hide Map")
         self.results_toggle_var = tk.StringVar(value="Hide Routes")
         self.options_btn_var = tk.StringVar(value="Options ▾")
@@ -2766,23 +2908,7 @@ class JourneyOptimizerApp:
         loaded_cities = hub_provider.load_cities()
         curated_names = sorted(c.name for c in loaded_cities)
         self._city_coords = self._build_city_coord_map(loaded_cities)
-        # Augment autocomplete & map coordinates with active Indian Railways stations from railways.db
-        extra_station_names: list[str] = []
-        seen_lower = {n.lower() for n in curated_names}
-        if hasattr(hub_provider, "_catalog") and hub_provider._catalog.is_available():
-            for st in hub_provider._catalog.load_station_directory(min_trains=5):
-                low = st.name.lower()
-                if low not in seen_lower:
-                    seen_lower.add(low)
-                    extra_station_names.append(st.name)
-                if low not in self._city_coords:
-                    self._city_coords[low] = (
-                        st.latitude,
-                        st.longitude,
-                        st.code or st.name[:3].upper(),
-                        3,
-                    )
-        self.cities = curated_names + extra_station_names
+        self.cities = curated_names
 
         self.origin_var = tk.StringVar(value=DEFAULT_ORIGIN_CITY)
         self.dest_var = tk.StringVar(value=DEFAULT_DESTINATION_CITY)
@@ -2792,6 +2918,8 @@ class JourneyOptimizerApp:
         self.preference_var = tk.StringVar(value="balanced")
         self.mode_var = tk.StringVar(value="rail")
         self.class_var = tk.StringVar(value="SL+3AC")
+        self.dep_time_var = tk.StringVar(value="")
+        self.arr_time_var = tk.StringVar(value="")
         self.budget_var = tk.StringVar(value="")
         self.use_mock_var = tk.BooleanVar(value=use_mock_providers())
         self._search_gen = 0
@@ -3034,7 +3162,7 @@ class JourneyOptimizerApp:
             btn.apply_theme(p)
         for inp in self._rounded_inputs:
             inp.apply_theme(p)
-        for entry in (self.date_entry, self.budget_entry):
+        for entry in (self.date_entry, self.budget_entry, self.dep_entry, self.arr_entry):
             entry.configure(bg=p["input_bg"], fg=p["input_fg"], insertbackground=p["fg"])
         self.map_3d.apply_theme(p)
         self.results_table.apply_theme(p)
@@ -3434,6 +3562,101 @@ class JourneyOptimizerApp:
         class_dd.pack(side=tk.LEFT)
         self._rounded_inputs.append(class_dd)
 
+        # Dedicated visible row for Departure / Arrival time & Priority (never clipped)
+        time_row = tk.Frame(self.dock_inner, bg=p["surface"])
+        time_row.pack(fill=tk.X, pady=(8, 0))
+        self._themed_frames.append((time_row, "surface"))
+
+        _dock_lbl(time_row, "DEP (HH:MM)")
+        dep_box = RoundedInputBox(time_row, palette=p, radius=10, padx=8, pady=5)
+        dep_box.pack(side=tk.LEFT)
+        self.dep_entry = tk.Entry(
+            dep_box.inner,
+            textvariable=self.dep_time_var,
+            width=7,
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0,
+            bg=p["input_bg"],
+            fg=p["input_fg"],
+            insertbackground=p["fg"],
+            font=_gui_font(10),
+        )
+        self.dep_entry.pack(side=tk.LEFT)
+        dep_box._sync_size()
+        self.dep_entry.bind("<FocusIn>", lambda _e: dep_box.set_focused(True))
+        self.dep_entry.bind("<FocusOut>", lambda _e: dep_box.set_focused(False))
+        self._rounded_inputs.append(dep_box)
+        dep_clk = RoundedButton(
+            time_row,
+            text="🕐",
+            command=lambda: TimePickerDialog(
+                parent=self.root,
+                title="Departure Time (Optional)",
+                initial_time=self.dep_time_var.get(),
+                palette=THEMES[self._theme_name],
+                on_select=lambda val: self.dep_time_var.set(val),
+            ),
+            radius=10,
+            padx=7,
+            pady=4,
+            palette=p,
+            surface_key="surface",
+        )
+        dep_clk.pack(side=tk.LEFT, padx=(4, 0))
+        self._rounded_buttons.append(dep_clk)
+
+        _dock_lbl(time_row, "ARR (HH:MM)", pad_left=12)
+        arr_box = RoundedInputBox(time_row, palette=p, radius=10, padx=8, pady=5)
+        arr_box.pack(side=tk.LEFT)
+        self.arr_entry = tk.Entry(
+            arr_box.inner,
+            textvariable=self.arr_time_var,
+            width=7,
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0,
+            bg=p["input_bg"],
+            fg=p["input_fg"],
+            insertbackground=p["fg"],
+            font=_gui_font(10),
+        )
+        self.arr_entry.pack(side=tk.LEFT)
+        arr_box._sync_size()
+        self.arr_entry.bind("<FocusIn>", lambda _e: arr_box.set_focused(True))
+        self.arr_entry.bind("<FocusOut>", lambda _e: arr_box.set_focused(False))
+        self._rounded_inputs.append(arr_box)
+        arr_clk = RoundedButton(
+            time_row,
+            text="🕐",
+            command=lambda: TimePickerDialog(
+                parent=self.root,
+                title="Arrival Time (Optional)",
+                initial_time=self.arr_time_var.get(),
+                palette=THEMES[self._theme_name],
+                on_select=lambda val: self.arr_time_var.set(val),
+            ),
+            radius=10,
+            padx=7,
+            pady=4,
+            palette=p,
+            surface_key="surface",
+        )
+        arr_clk.pack(side=tk.LEFT, padx=(4, 0))
+        self._rounded_buttons.append(arr_clk)
+
+        _dock_lbl(time_row, "PRIORITY", pad_left=16)
+        pref_dd = RoundedDropdown(
+            time_row,
+            textvariable=self.preference_var,
+            values=["balanced", "cheapest", "fastest", "reliable", "departure"],
+            palette=p,
+            width_chars=9,
+            pady=5,
+        )
+        pref_dd.pack(side=tk.LEFT)
+        self._rounded_inputs.append(pref_dd)
+
         # Collapsible Advanced Options Row (hidden on initial view)
         self.advanced_frame = tk.Frame(self.dock_inner, bg=p["surface"])
         self._themed_frames.append((self.advanced_frame, "surface"))
@@ -3470,18 +3693,6 @@ class JourneyOptimizerApp:
             textvariable=self.dest_radius_var,
             width=6,
         ).pack(side=tk.LEFT)
-
-        _dock_lbl(self.advanced_frame, "Priority:", pad_left=12)
-        pref_dd = RoundedDropdown(
-            self.advanced_frame,
-            textvariable=self.preference_var,
-            values=["balanced", "cheapest", "fastest", "reliable"],
-            palette=p,
-            width_chars=9,
-            pady=5,
-        )
-        pref_dd.pack(side=tk.LEFT)
-        self._rounded_inputs.append(pref_dd)
 
         _dock_lbl(self.advanced_frame, "Max ₹:", pad_left=12)
         budget_box = RoundedInputBox(self.advanced_frame, palette=p, radius=10, padx=9, pady=5)
@@ -3572,6 +3783,8 @@ class JourneyOptimizerApp:
         use_mock = self.use_mock_var.get()
         origin_city = self.origin_var.get().strip()
         dest_city = self.dest_var.get().strip()
+        dep_after = self.dep_time_var.get().strip() or None
+        arr_before = self.arr_time_var.get().strip() or None
         pref_classes, max_classes, strict_classes = parse_class_choice(self.class_var.get())
 
         self._search_gen += 1
@@ -3601,6 +3814,8 @@ class JourneyOptimizerApp:
                         max_trains_total=MAX_TRAINS_TOTAL,
                         use_mock=use_mock,
                         app_token=APP_CLIENT_TOKEN,
+                        depart_after=dep_after,
+                        arrive_before=arr_before,
                         on_retry=lambda nxt, total: self.root.after(
                             0,
                             lambda n=nxt, t=total: (
@@ -3627,6 +3842,8 @@ class JourneyOptimizerApp:
                         preferred_classes=pref_classes,
                         max_classes_per_train=max_classes,
                         strict_classes=strict_classes,
+                        depart_after=dep_after,
+                        arrive_before=arr_before,
                         train_provider=get_train_provider(force_mock=use_mock),
                         flight_provider=get_flight_provider(force_mock=use_mock),
                     )

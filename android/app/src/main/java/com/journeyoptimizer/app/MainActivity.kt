@@ -822,6 +822,42 @@ private fun SukhadYatraScreen(
                             ) { showFilters = !showFilters }
                         }
 
+                        // Departure & Arrival Time clock-only selectors (optional, no keyboard typing)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            ClockTimeField(
+                                label = "Dep",
+                                value = timeWindow.departAfter,
+                                defaultHour = 9,
+                                defaultMinute = 0,
+                                p = p,
+                                context = context,
+                                modifier = Modifier.weight(1f),
+                                onValueChange = { timeWindow = timeWindow.copy(departAfter = it) }
+                            )
+                            ClockTimeField(
+                                label = "Arr",
+                                value = timeWindow.arriveBefore,
+                                defaultHour = 18,
+                                defaultMinute = 0,
+                                p = p,
+                                context = context,
+                                modifier = Modifier.weight(1f),
+                                onValueChange = { timeWindow = timeWindow.copy(arriveBefore = it) }
+                            )
+                        }
+
+                        // Priority pills (always visible outside Filters)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PreferenceMode.entries.forEach { pm ->
+                                val act = preference == pm
+                                PillBtn(pm.label, act, p.text, p.elevated, p) { preference = pm }
+                            }
+                        }
+
                         // Segmented Mode + CTA + optional Hide Dock button
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
@@ -906,17 +942,6 @@ private fun SukhadYatraScreen(
                                     }
                                 }
 
-                                Text("Priority", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.muted)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    PreferenceMode.entries.forEach { pm ->
-                                        val act = preference == pm
-                                        PillBtn(pm.label, act, p.text, p.elevated, p) { preference = pm }
-                                    }
-                                }
-
                                 // Radii sliders
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -997,39 +1022,47 @@ private fun SukhadYatraScreen(
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        OutlinedTextField(
+                                        ClockTimeField(
+                                            label = "Dep after",
                                             value = timeWindow.departAfter,
-                                            onValueChange = { timeWindow = timeWindow.copy(departAfter = it) },
-                                            label = { Text("Dep after", fontSize = 10.sp) },
-                                            placeholder = { Text("20:00") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
+                                            defaultHour = 20,
+                                            defaultMinute = 0,
+                                            p = p,
+                                            context = context,
+                                            modifier = Modifier.weight(1f),
+                                            onValueChange = { timeWindow = timeWindow.copy(departAfter = it) }
                                         )
-                                        OutlinedTextField(
+                                        ClockTimeField(
+                                            label = "Dep before",
                                             value = timeWindow.departBefore,
-                                            onValueChange = { timeWindow = timeWindow.copy(departBefore = it) },
-                                            label = { Text("Dep before", fontSize = 10.sp) },
-                                            placeholder = { Text("06:00") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
+                                            defaultHour = 6,
+                                            defaultMinute = 0,
+                                            p = p,
+                                            context = context,
+                                            modifier = Modifier.weight(1f),
+                                            onValueChange = { timeWindow = timeWindow.copy(departBefore = it) }
                                         )
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        OutlinedTextField(
+                                        ClockTimeField(
+                                            label = "Arr after",
                                             value = timeWindow.arriveAfter,
-                                            onValueChange = { timeWindow = timeWindow.copy(arriveAfter = it) },
-                                            label = { Text("Arr after", fontSize = 10.sp) },
-                                            placeholder = { Text("05:00") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
+                                            defaultHour = 5,
+                                            defaultMinute = 0,
+                                            p = p,
+                                            context = context,
+                                            modifier = Modifier.weight(1f),
+                                            onValueChange = { timeWindow = timeWindow.copy(arriveAfter = it) }
                                         )
-                                        OutlinedTextField(
+                                        ClockTimeField(
+                                            label = "Arr before",
                                             value = timeWindow.arriveBefore,
-                                            onValueChange = { timeWindow = timeWindow.copy(arriveBefore = it) },
-                                            label = { Text("Arr before", fontSize = 10.sp) },
-                                            placeholder = { Text("10:30") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
+                                            defaultHour = 10,
+                                            defaultMinute = 30,
+                                            p = p,
+                                            context = context,
+                                            modifier = Modifier.weight(1f),
+                                            onValueChange = { timeWindow = timeWindow.copy(arriveBefore = it) }
                                         )
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1759,7 +1792,7 @@ private fun AtlasRouteCard(
         border = BorderStroke(if (selected) 1.6.dp else 1.dp, if (selected) p.accent else p.border)
     ) {
         Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Top badges + Price
+            // Top badges + Price (no "Best Overall" or "Buffer advised" clutter)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
@@ -1768,20 +1801,49 @@ private fun AtlasRouteCard(
                 ) {
                     TagChip("#${route.rank}", if (route.rank == 1) p.accent else p.subtle, if (route.rank == 1) p.accentFg else p.text)
                     when {
-                        route.rank == 1 -> TagChip("Best Overall", p.accentSoft, p.accent)
                         isCheapest -> TagChip("Cheapest", p.accentSoft, p.accent)
                         isFastest -> TagChip("Fastest", p.accentSoft, p.accent)
                     }
                     TagChip(if (isFlight) "Flight" else "Rail", (if (isFlight) p.flight else p.rail).copy(alpha = 0.14f), if (isFlight) p.flight else p.rail)
                     if (isTx) TagChip("1 Stop · ${mid!!.code}", p.transfer.copy(alpha = 0.14f), p.transfer)
-                    TagChip(t1.cabinOrClass, p.subtle, p.muted)
-                    TagChip(avail.rawLabel, avBg, avFg)
                     if (showWindowBadge && !route.timeWindowMatch) TagChip("Off-window", p.subtle, p.muted)
                     if (route.delayRiskLevel == "high") TagChip("High risk", p.regBg, p.regFg)
-                    else if (route.delayRiskLevel == "moderate") TagChip("Buffer advised", p.racBg, p.racFg)
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(fmtInr(route.totalCostInr), fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = p.text)
+            }
+
+            // Dedicated prominent row for Berth / Class & Availability
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = p.subtle,
+                    border = BorderStroke(1.dp, p.border)
+                ) {
+                    Text(
+                        if (isTx && t2 != null) "${t1.cabinOrClass} + ${t2.cabinOrClass}" else t1.cabinOrClass,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = p.text
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = avBg
+                ) {
+                    Text(
+                        if (isTx && t2 != null) "${avail.rawLabel}  /  ${t2.availability.rawLabel}" else avail.rawLabel,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = avFg
+                    )
+                }
             }
 
             // Timeline Row (2-leg shows Origin -> Median -> Dest with timings below each)
@@ -2115,13 +2177,7 @@ private fun SmartCityAutocomplete(
     LaunchedEffect(value, focused) {
         if (!focused) { results = emptyList(); return@LaunchedEffect }
         val q = value.trim()
-        val local = catalog.searchLocalCities(q, limit = 8)
-        results = local
-        if (backendClient.isConfigured() && q.length >= 2) {
-            delay(220L)
-            val remote = withContext(Dispatchers.IO) { backendClient.searchCities(q, limit = 10) }
-            if (!remote.isNullOrEmpty()) results = remote
-        }
+        results = catalog.searchLocalCities(q, limit = 8)
     }
 
     Box(modifier = modifier) {
@@ -2179,6 +2235,62 @@ private fun SmartCityAutocomplete(
                         onValueChange(item.name)
                         expanded = false
                     }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClockTimeField(
+    label: String,
+    value: String,
+    defaultHour: Int,
+    defaultMinute: Int,
+    p: AtlasPalette,
+    context: android.content.Context,
+    modifier: Modifier = Modifier,
+    onValueChange: (String) -> Unit
+) {
+    Surface(
+        onClick = {
+            val parts = value.split(":")
+            val initH = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: defaultHour
+            val initM = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: defaultMinute
+            android.app.TimePickerDialog(
+                context,
+                { _, hour, minute ->
+                    onValueChange("%02d:%02d".format(hour, minute))
+                },
+                initH,
+                initM,
+                true
+            ).show()
+        },
+        shape = RoundedCornerShape(10.dp),
+        color = if (value.isNotBlank()) p.accentSoft else p.subtle,
+        border = BorderStroke(1.dp, if (value.isNotBlank()) p.accent else p.border),
+        modifier = modifier.height(38.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                if (value.isNotBlank()) "🕐 $label $value" else "🕐 $label (any)",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (value.isNotBlank()) p.accent else p.muted,
+                maxLines = 1
+            )
+            if (value.isNotBlank()) {
+                Text(
+                    "✕",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = p.muted,
+                    modifier = Modifier.clickable { onValueChange("") }.padding(start = 4.dp)
                 )
             }
         }

@@ -43,7 +43,7 @@ DEFAULT_DEST_RADIUS_KM = float(
 # Query-driven hub & pair pruning safeguards
 MAX_HUBS_PER_MODE = max(8, int(os.getenv("MAX_HUBS_PER_MODE", "8")))
 MAX_RAIL_PAIRS = max(6, int(os.getenv("MAX_RAIL_PAIRS", "6")))
-MIN_RAIL_RESULTS = max(6, int(os.getenv("MIN_RAIL_RESULTS", "6")))
+MIN_RAIL_RESULTS = max(8, int(os.getenv("MIN_RAIL_RESULTS", "8")))
 # Conserve flight API credits by querying only the top 1 best airport corridor per search
 MAX_FLIGHT_PAIRS = int(os.getenv("MAX_FLIGHT_PAIRS", "1"))
 MAX_CORRIDOR_DETOUR_RATIO = 1.45
@@ -58,6 +58,7 @@ PREFERENCE_CLASS_ORDER: dict[PreferenceMode, tuple[str, ...]] = {
     "cheapest": ("SL", "2S", "3E", "3A", "CC"),
     "fastest": ("CC", "EC", "3A", "2A", "1A"),
     "reliable": ("3A", "2A", "1A", "CC", "SL"),
+    "departure": ("3A", "SL", "2A", "CC", "3E"),
 }
 
 # Standard advance booking windows (Indian Railways ARP = 60 days, Flights = 180 days)
@@ -79,11 +80,20 @@ MIN_CONNECTING_BUFFER_MINUTES = 90
 MAX_CONNECTING_WAIT_MINUTES = 720
 
 # Scoring weights (lower composite score = better route)
+# Balanced (with dep/arr): confirmation 0.35, time 0.25, cost 0.15, schedule 0.25 (dep 0.10 / arr 0.15 if both)
+# Balanced (no dep/arr): confirmation 0.40, time 0.35, cost 0.25
+BALANCED_NO_TIME_WEIGHTS: dict[str, float] = {
+    "waitlist": 0.40,
+    "time": 0.35,
+    "cost": 0.25,
+    "schedule": 0.0,
+}
 PREFERENCE_WEIGHTS: dict[PreferenceMode, dict[str, float]] = {
-    "balanced": {"cost": 0.35, "time": 0.35, "waitlist": 0.30},
-    "cheapest": {"cost": 0.60, "time": 0.15, "waitlist": 0.25},
-    "fastest": {"cost": 0.15, "time": 0.65, "waitlist": 0.20},
-    "reliable": {"cost": 0.25, "time": 0.20, "waitlist": 0.55},
+    "balanced": {"waitlist": 0.35, "time": 0.25, "cost": 0.15, "schedule": 0.25},
+    "cheapest": {"waitlist": 0.28, "time": 0.12, "cost": 0.50, "schedule": 0.10},
+    "fastest": {"waitlist": 0.28, "time": 0.52, "cost": 0.10, "schedule": 0.10},
+    "reliable": {"waitlist": 0.63, "time": 0.15, "cost": 0.12, "schedule": 0.10},
+    "departure": {"waitlist": 0.20, "time": 0.15, "cost": 0.10, "schedule": 0.55},
 }
 
 
