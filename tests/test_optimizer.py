@@ -1703,8 +1703,8 @@ def test_two_part_broken_rail_fallback_via_major_hub_with_90m_buffer(
     mem_cache2.close()
 
 
-def test_direct_routes_always_rank_above_broken_two_leg_routes() -> None:
-    """Direct routes always outrank broken 2-leg routes regardless of cost, time, or preference."""
+def test_routes_rank_by_score_not_forced_direct_first() -> None:
+    """Routes rank strictly by composite score so better 2-leg options can outrank worse direct routes."""
     from models import LocalTransferLeg, RouteOption, TransitLeg
     from optimizer import score_routes
 
@@ -1786,6 +1786,6 @@ def test_direct_routes_always_rank_above_broken_two_leg_routes() -> None:
 
     for pref in ("balanced", "cheapest", "fastest", "reliable"):
         ranked = score_routes([broken, direct], preference=pref)  # type: ignore[arg-type]
-        assert ranked[0].transit_leg.service_id == "19999"
-        assert ranked[0].transfer_hub is None
-        assert ranked[1].transfer_hub is not None and ranked[1].transfer_hub.code == "NDLS"
+        assert ranked[0].transfer_hub is not None and ranked[0].transfer_hub.code == "NDLS"
+        assert ranked[1].transit_leg.service_id == "19999"
+        assert ranked[1].transfer_hub is None

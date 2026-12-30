@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import math
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta
 from typing import Literal
@@ -640,7 +641,6 @@ def score_routes(
 
     scored.sort(
         key=lambda r: (
-            0 if r.transfer_hub is None else 1,
             r.score,
             r.total_cost_inr,
             r.total_duration_minutes,
@@ -771,6 +771,30 @@ def _connection_wait_minutes(
     return int((dep2_dt - arr1_dt).total_seconds() // 60)
 
 
+def _corridor_track_metrics(
+    origin_coords: tuple[float, float],
+    dest_coords: tuple[float, float],
+    hub_coords: tuple[float, float],
+) -> tuple[float, float]:
+    """Return (t_along_track, cross_track_km) relative to the origin→destination line.
+
+    t_along_track is 0.0 at origin and 1.0 at destination; values outside (0, 1) lie
+    behind the origin (opposite direction) or beyond the destination.
+    """
+    ref_lat = (origin_coords[0] + dest_coords[0]) / 2.0
+    cos_lat = math.cos(math.radians(ref_lat))
+    dx = (dest_coords[1] - origin_coords[1]) * 111.32 * cos_lat
+    dy = (dest_coords[0] - origin_coords[0]) * 110.574
+    hx = (hub_coords[1] - origin_coords[1]) * 111.32 * cos_lat
+    hy = (hub_coords[0] - origin_coords[0]) * 110.574
+    seg_len_sq = max(dx * dx + dy * dy, 1e-6)
+    t_along = (hx * dx + hy * dy) / seg_len_sq
+    px = t_along * dx
+    py = t_along * dy
+    cross_track_km = math.hypot(hx - px, hy - py)
+    return t_along, cross_track_km
+
+
 def select_connecting_major_hubs(
     origin_coords: tuple[float, float],
     dest_coords: tuple[float, float],
@@ -782,7 +806,7 @@ def select_connecting_major_hubs(
     max_hubs: int = 3,
     pair_counts: dict[tuple[str, str], int] | None = None,
 ) -> list[Hub]:
-    """Rank nearest corridor-aligned major rail hubs for 2-part broken journeys."""
+    """Rank major rail hubs closest to the origin→destination route track (no nearest-hub bias)."""
     orig_rail = [h for h in origin_hubs if h.mode == "rail"]
     dest_rail = [h for h in dest_hubs if h.mode == "rail"]
     if not orig_rail or not dest_rail:
@@ -808,9 +832,16 @@ def select_connecting_major_hubs(
 
     scored: list[tuple[tuple[int, float], Hub]] = []
     for hub in candidates:
-        d1 = haversine_km(origin_coords, (hub.latitude, hub.longitude))
-        d2 = haversine_km((hub.latitude, hub.longitude), dest_coords)
+        hub_coords = (hub.latitude, hub.longitude)
+        d1 = haversine_km(origin_coords, hub_coords)
+        d2 = haversine_km(hub_coords, dest_coords)
         if d1 < 25.0 or d2 < 25.0:
+            continue
+        t_along, cross_track_km = _corridor_track_metrics(
+            origin_coords, dest_coords, hub_coords
+        )
+        # Skip hubs behind the origin (opposite direction) or past the destination
+        if t_along < 0.08 or t_along > 0.92:
             continue
         if (d1 + d2) > direct_km * MAX_CORRIDOR_DETOUR_RATIO + 60.0:
             continue
@@ -822,18 +853,20 @@ def select_connecting_major_hubs(
 
         detour_km = max(0.0, (d1 + d2) - direct_km)
         has_both = 0 if (leg1_trains > 0 and leg2_trains > 0) else 1
-        rank_val = d1 * 1.15 + detour_km * 1.5 - min(20, leg2_trains) * 5.0
+        # Rank by proximity to the route track + detour + connectivity (no origin distance bias)
+        conn_bonus = min(25, leg1_trains + leg2_trains) * 2.0
+        rank_val = cross_track_km * 1.0 + detour_km * 0.5 - conn_bonus
         scored.append(((has_both, rank_val), hub))
 
     scored.sort(key=lambda item: item[0])
     chosen: list[Hub] = []
-    seen_city_count: dict[str, int] = {}
+    seen_cities: set[str] = set()
     for _, hub in scored:
         city_key = hub.city.strip().lower()
-        if seen_city_count.get(city_key, 0) >= 2:
+        if city_key in seen_cities:
             continue
         chosen.append(hub)
-        seen_city_count[city_key] = seen_city_count.get(city_key, 0) + 1
+        seen_cities.add(city_key)
         if len(chosen) >= max_hubs:
             break
     return chosen

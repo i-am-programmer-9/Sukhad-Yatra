@@ -355,6 +355,10 @@ private fun SukhadYatraScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var updateDownloading by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf(0) }
+    var updateStatusText by remember { mutableStateOf("") }
+    var updateErrorText by remember { mutableStateOf<String?>(null) }
     var originCity by remember { mutableStateOf(env.defaultOriginCity) }
     var destCity by remember { mutableStateOf(env.defaultDestinationCity) }
     var dateText by remember { mutableStateOf(LocalDate.now().plusDays(10).toString()) }
@@ -1522,15 +1526,75 @@ private fun SukhadYatraScreen(
 
     availableUpdate?.let { info ->
         AlertDialog(
-            onDismissRequest = { availableUpdate = null },
-            title = { Text("Update Available (v${info.version})") },
-            text = { Text(info.releaseNotes.ifEmpty { "A newer version of Sukhad Yatra is available." }, fontSize = 13.sp, maxLines = 8, overflow = TextOverflow.Ellipsis) },
-            confirmButton = {
-                Button(onClick = { AppUpdater.openInBrowser(context, info.apkUrl.ifEmpty { info.releaseUrl }); availableUpdate = null }) {
-                    Text("Download")
+            onDismissRequest = {
+                if (!updateDownloading) {
+                    availableUpdate = null
+                    updateErrorText = null
                 }
             },
-            dismissButton = { TextButton(onClick = { availableUpdate = null }) { Text("Later") } }
+            title = { Text("Update Available (v${info.version})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        info.releaseNotes.ifEmpty { "A newer version of Sukhad Yatra is available." },
+                        fontSize = 13.sp,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (updateDownloading) {
+                        LinearProgressIndicator(
+                            progress = { (updateProgress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            if (updateProgress > 0) "${updateStatusText.ifEmpty { "Downloading…" }} $updateProgress%" else updateStatusText.ifEmpty { "Downloading…" },
+                            fontSize = 12.sp,
+                            color = p.muted
+                        )
+                    }
+                    updateErrorText?.let { err ->
+                        Text(err, fontSize = 12.sp, color = p.regFg)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !updateDownloading,
+                    onClick = {
+                        if (info.apkUrl.isNotEmpty()) {
+                            updateDownloading = true
+                            updateProgress = 0
+                            updateErrorText = null
+                            scope.launch(Dispatchers.IO) {
+                                val ok = AppUpdater.downloadAndInstall(
+                                    context = context,
+                                    apkUrl = info.apkUrl,
+                                    onProgress = { pct -> scope.launch { updateProgress = pct } },
+                                    onStatus = { st -> scope.launch { updateStatusText = st } },
+                                    onError = { err -> scope.launch { updateErrorText = err } }
+                                )
+                                withContext(Dispatchers.Main) {
+                                    updateDownloading = false
+                                    if (ok) availableUpdate = null
+                                }
+                            }
+                        } else {
+                            AppUpdater.openInBrowser(context, info.releaseUrl)
+                            availableUpdate = null
+                        }
+                    }
+                ) {
+                    Text(if (updateDownloading) "Updating…" else "Update Now")
+                }
+            },
+            dismissButton = {
+                if (!updateDownloading) {
+                    TextButton(onClick = {
+                        availableUpdate = null
+                        updateErrorText = null
+                    }) { Text("Later") }
+                }
+            }
         )
     }
 
@@ -1538,13 +1602,51 @@ private fun SukhadYatraScreen(
         AlertDialog(
             onDismissRequest = { /* Mandatory update — cannot dismiss */ },
             title = { Text("Update Required", fontWeight = FontWeight.Bold) },
-            text = { Text(message, fontSize = 13.5.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(message, fontSize = 13.5.sp)
+                    if (updateDownloading) {
+                        LinearProgressIndicator(
+                            progress = { (updateProgress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            if (updateProgress > 0) "${updateStatusText.ifEmpty { "Downloading…" }} $updateProgress%" else updateStatusText.ifEmpty { "Downloading…" },
+                            fontSize = 12.sp,
+                            color = p.muted
+                        )
+                    }
+                    updateErrorText?.let { err ->
+                        Text(err, fontSize = 12.sp, color = p.regFg)
+                    }
+                }
+            },
             confirmButton = {
-                Button(onClick = {
-                    val url = "https://github.com/${env.githubRepo.trim().trim('/')}/releases/latest"
-                    AppUpdater.openInBrowser(context, url)
-                }) {
-                    Text("Download New Version")
+                Button(
+                    enabled = !updateDownloading,
+                    onClick = {
+                        updateDownloading = true
+                        updateProgress = 0
+                        updateErrorText = null
+                        scope.launch(Dispatchers.IO) {
+                            val latest = AppUpdater.checkForUpdate(context, env.githubRepo)
+                            if (latest != null && latest.apkUrl.isNotEmpty()) {
+                                AppUpdater.downloadAndInstall(
+                                    context = context,
+                                    apkUrl = latest.apkUrl,
+                                    onProgress = { pct -> scope.launch { updateProgress = pct } },
+                                    onStatus = { st -> scope.launch { updateStatusText = st } },
+                                    onError = { err -> scope.launch { updateErrorText = err } }
+                                )
+                            } else {
+                                val url = "https://github.com/${env.githubRepo.trim().trim('/')}/releases/latest"
+                                AppUpdater.openInBrowser(context, url)
+                            }
+                            withContext(Dispatchers.Main) { updateDownloading = false }
+                        }
+                    }
+                ) {
+                    Text(if (updateDownloading) "Updating…" else "Update Now")
                 }
             }
         )

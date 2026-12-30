@@ -4,6 +4,8 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.temporal.ChronoUnit
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -283,6 +285,25 @@ object OptimizerEngine {
         return ChronoUnit.MINUTES.between(arr1Dt, dep2Dt).toInt()
     }
 
+    private fun corridorTrackMetrics(
+        originCoords: Pair<Double, Double>,
+        destCoords: Pair<Double, Double>,
+        hubCoords: Pair<Double, Double>
+    ): Pair<Double, Double> {
+        val refLat = (originCoords.first + destCoords.first) / 2.0
+        val cosLat = cos(Math.toRadians(refLat))
+        val dx = (destCoords.second - originCoords.second) * 111.32 * cosLat
+        val dy = (destCoords.first - originCoords.first) * 110.574
+        val hx = (hubCoords.second - originCoords.second) * 111.32 * cosLat
+        val hy = (hubCoords.first - originCoords.first) * 110.574
+        val segLenSq = max(dx * dx + dy * dy, 1e-6)
+        val tAlong = (hx * dx + hy * dy) / segLenSq
+        val px = tAlong * dx
+        val py = tAlong * dy
+        val crossTrackKm = hypot(hx - px, hy - py)
+        return Pair(tAlong, crossTrackKm)
+    }
+
     private fun selectConnectingMajorHubs(
         originCoords: Pair<Double, Double>,
         destCoords: Pair<Double, Double>,
@@ -307,9 +328,13 @@ object OptimizerEngine {
         for (hub in catalog.hubs) {
             if (hub.mode != TransportMode.RAIL || hub.tier != "major") continue
             if (hub.city.trim().lowercase() in excluded) continue
-            val d1 = GeoUtils.haversineKm(originCoords, Pair(hub.latitude, hub.longitude))
-            val d2 = GeoUtils.haversineKm(Pair(hub.latitude, hub.longitude), destCoords)
+            val hubCoords = Pair(hub.latitude, hub.longitude)
+            val d1 = GeoUtils.haversineKm(originCoords, hubCoords)
+            val d2 = GeoUtils.haversineKm(hubCoords, destCoords)
             if (d1 < 25.0 || d2 < 25.0) continue
+            val (tAlong, crossTrackKm) = corridorTrackMetrics(originCoords, destCoords, hubCoords)
+            // Skip hubs behind the origin (opposite direction) or past the destination
+            if (tAlong < 0.08 || tAlong > 0.92) continue
             if ((d1 + d2) > directKm * 1.45 + 60.0) continue
 
             val leg1Count = origCodes.sumOf { o -> counts["$o:${hub.code}"] ?: 0 }
@@ -318,17 +343,19 @@ object OptimizerEngine {
 
             val detourKm = max(0.0, (d1 + d2) - directKm)
             val hasBoth = if (leg1Count > 0 && leg2Count > 0) 0 else 1
-            val rankVal = d1 * 1.15 + detourKm * 1.5 - min(20, leg2Count) * 5.0
+            // Rank by proximity to the route track + detour + connectivity (no origin distance bias)
+            val connBonus = min(25, leg1Count + leg2Count) * 2.0
+            val rankVal = crossTrackKm * 1.0 + detourKm * 0.5 - connBonus
             scored.add(Pair(Pair(hasBoth, rankVal), hub))
         }
         scored.sortWith(compareBy({ it.first.first }, { it.first.second }))
         val chosen = mutableListOf<Hub>()
-        val seenCityCount = HashMap<String, Int>()
+        val seenCities = HashSet<String>()
         for ((_, hub) in scored) {
             val ck = hub.city.trim().lowercase()
-            if ((seenCityCount[ck] ?: 0) >= 2) continue
+            if (ck in seenCities) continue
             chosen.add(hub)
-            seenCityCount[ck] = (seenCityCount[ck] ?: 0) + 1
+            seenCities.add(ck)
             if (chosen.size >= maxHubs) break
         }
         return chosen
@@ -571,7 +598,6 @@ object OptimizerEngine {
             )
         }.sortedWith(
             compareBy(
-                { if (it.transferHub == null) 0 else 1 },
                 { it.score },
                 { it.totalCostInr },
                 { it.totalDurationMinutes }

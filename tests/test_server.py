@@ -411,14 +411,26 @@ def test_blocks_v070_android_and_allows_v080(monkeypatch: pytest.MonkeyPatch) ->
     )
     assert r_dalvik.status_code == 426
 
-    # New v0.8.0 Android -> 200 OK
-    r_new = tc.post(
+    # Explicit v0.8.0 -> 426 Upgrade Required
+    r_80 = tc.post(
         "/api/optimize",
         json=payload,
         headers={
             "X-App-Token": "tok-ver",
             "X-App-Platform": "android",
             "X-App-Version": "0.8.0",
+        },
+    )
+    assert r_80.status_code == 426
+
+    # New v0.8.1 Android -> 200 OK
+    r_new = tc.post(
+        "/api/optimize",
+        json=payload,
+        headers={
+            "X-App-Token": "tok-ver",
+            "X-App-Platform": "android",
+            "X-App-Version": "0.8.1",
         },
     )
     assert r_new.status_code == 200

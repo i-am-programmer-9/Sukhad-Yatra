@@ -139,8 +139,8 @@ OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS = max(
     0, int(os.getenv("OPTIMIZE_RESPONSE_CACHE_TTL_SECONDS", "420"))
 )
 
-# Minimum supported Android app version (blocks v0.7.0 and older)
-MIN_SUPPORTED_APP_VERSION = os.getenv("MIN_SUPPORTED_APP_VERSION", "0.8.0").strip()
+# Minimum supported Android app version (blocks v0.8.0 and older without captcha)
+MIN_SUPPORTED_APP_VERSION = os.getenv("MIN_SUPPORTED_APP_VERSION", "0.8.1").strip()
 
 # Lightweight anti-abuse captcha (asked once every 5 live searches per client)
 CAPTCHA_ENABLED = os.getenv("CAPTCHA_ENABLED", "true").strip().lower() in {

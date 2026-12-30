@@ -165,7 +165,7 @@ def _enforce_min_app_version(
     x_app_platform: str | None = None,
     x_app_version: str | None = None,
 ) -> None:
-    """Block outdated Android APKs (e.g. v0.7.0 and older) with HTTP 426 Upgrade Required."""
+    """Block outdated Android APKs (v0.8.0 and older) with HTTP 426 Upgrade Required."""
     platform = (x_app_platform or "").strip().lower()
     version = (x_app_version or "").strip()
     ua = (request.headers.get("user-agent") or "").lower()
