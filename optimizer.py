@@ -50,7 +50,7 @@ from providers import (
     get_taxi_provider,
     get_train_provider,
 )
-from providers.railway_db import get_catalog_pair_counts
+from providers.railway_db import get_catalog_pair_counts, get_catalog_pair_min_durations
 
 WL_QUOTA_MULTIPLIERS: dict[str, float] = {
     "GNWL": 1.00,
@@ -61,11 +61,13 @@ WL_QUOTA_MULTIPLIERS: dict[str, float] = {
 }
 
 _TIER_PRIORITY: dict[str, int] = {
-    "major": 0,
-    "airport": 0,
-    "junction": 1,
-    "regional": 2,
+    "super": 0,
+    "major": 1,
+    "airport": 1,
+    "junction": 2,
+    "regional": 3,
 }
+_CONNECTING_HUB_TIERS = {"super", "major"}
 
 
 def filter_hubs_within_radius(
@@ -820,17 +822,20 @@ def select_connecting_major_hubs(
         h
         for h in all_hubs
         if h.mode == "rail"
-        and h.tier == "major"
+        and h.tier in _CONNECTING_HUB_TIERS
         and h.city.strip().lower() not in excluded_cities
     ]
+    mid_codes = [h.code for h in candidates]
     if pair_counts is None:
-        mid_codes = [h.code for h in candidates]
         counts = get_catalog_pair_counts(orig_codes, mid_codes)
         counts.update(get_catalog_pair_counts(mid_codes, dest_codes))
+        min_durs = get_catalog_pair_min_durations(orig_codes, mid_codes)
+        min_durs.update(get_catalog_pair_min_durations(mid_codes, dest_codes))
     else:
         counts = pair_counts
+        min_durs = {}
 
-    scored: list[tuple[tuple[int, float], Hub]] = []
+    scored: list[tuple[tuple[int, int, float], Hub]] = []
     for hub in candidates:
         hub_coords = (hub.latitude, hub.longitude)
         d1 = haversine_km(origin_coords, hub_coords)
@@ -843,7 +848,12 @@ def select_connecting_major_hubs(
         # Skip hubs behind the origin (opposite direction) or past the destination
         if t_along < 0.08 or t_along > 0.92:
             continue
-        if (d1 + d2) > direct_km * MAX_CORRIDOR_DETOUR_RATIO + 60.0:
+        detour_limit = (
+            max(MAX_CORRIDOR_DETOUR_RATIO, 1.55)
+            if hub.tier == "super"
+            else MAX_CORRIDOR_DETOUR_RATIO
+        )
+        if (d1 + d2) > direct_km * detour_limit + 60.0:
             continue
 
         leg1_trains = sum(counts.get((o_c, hub.code), 0) for o_c in orig_codes)
@@ -853,10 +863,20 @@ def select_connecting_major_hubs(
 
         detour_km = max(0.0, (d1 + d2) - direct_km)
         has_both = 0 if (leg1_trains > 0 and leg2_trains > 0) else 1
-        # Rank by proximity to the route track + detour + connectivity (no origin distance bias)
-        conn_bonus = min(25, leg1_trains + leg2_trains) * 2.0
-        rank_val = cross_track_km * 1.0 + detour_km * 0.5 - conn_bonus
-        scored.append(((has_both, rank_val), hub))
+        leg1_durs = [min_durs[(o_c, hub.code)] for o_c in orig_codes if (o_c, hub.code) in min_durs]
+        leg2_durs = [min_durs[(hub.code, d_c)] for d_c in dest_codes if (hub.code, d_c) in min_durs]
+        if leg1_durs and leg2_durs:
+            # Prefer fastest known leg1+leg2 schedule time from railways.db, plus super-hub bonus
+            has_dur = 0
+            est_total_min = min(leg1_durs) + min(leg2_durs)
+            super_bonus = -120.0 if hub.tier == "super" else 0.0
+            rank_val = est_total_min + cross_track_km * 0.4 + super_bonus
+        else:
+            has_dur = 1
+            super_bonus = -90.0 if hub.tier == "super" else 0.0
+            conn_bonus = min(25, leg1_trains + leg2_trains) * 2.0
+            rank_val = cross_track_km * 1.0 + detour_km * 0.5 - conn_bonus + super_bonus
+        scored.append(((has_both, has_dur, rank_val), hub))
 
     scored.sort(key=lambda item: item[0])
     chosen: list[Hub] = []
@@ -975,11 +995,11 @@ def _search_two_part_rail_routes(
     """Search 2-part broken rail journeys via nearest major corridor hubs (>=90m buffer)."""
     orig_rail = sorted(
         [h for h in included_origins if h.mode == "rail"],
-        key=lambda h: (0 if h.tier == "major" else 1, h.distance_from_origin_km or 999.0),
+        key=lambda h: (_TIER_PRIORITY.get(h.tier, 3), h.distance_from_origin_km or 999.0),
     )[:2]
     dest_rail = sorted(
         [h for h in included_dests if h.mode == "rail"],
-        key=lambda h: (0 if h.tier == "major" else 1, h.distance_from_destination_km or 999.0),
+        key=lambda h: (_TIER_PRIORITY.get(h.tier, 3), h.distance_from_destination_km or 999.0),
     )[:2]
     major_hubs = select_connecting_major_hubs(
         origin_coords=origin_coords,

@@ -19,7 +19,8 @@ object OptimizerEngine {
     const val MAX_CONNECTING_WAIT_MINUTES = 720
     const val MIN_RAIL_RESULTS = 8
 
-    private val TIER_PRIORITY = mapOf("major" to 0, "airport" to 0, "junction" to 1, "regional" to 2)
+    private val TIER_PRIORITY = mapOf("super" to 0, "major" to 1, "airport" to 1, "junction" to 2, "regional" to 3)
+    private val CONNECTING_HUB_TIERS = setOf("super", "major")
     private val WL_QUOTA_MULTIPLIERS = mapOf(
         "GNWL" to 1.00,
         "WL" to 1.00,
@@ -326,7 +327,7 @@ object OptimizerEngine {
 
         val scored = mutableListOf<Pair<Pair<Int, Double>, Hub>>()
         for (hub in catalog.hubs) {
-            if (hub.mode != TransportMode.RAIL || hub.tier != "major") continue
+            if (hub.mode != TransportMode.RAIL || hub.tier !in CONNECTING_HUB_TIERS) continue
             if (hub.city.trim().lowercase() in excluded) continue
             val hubCoords = Pair(hub.latitude, hub.longitude)
             val d1 = GeoUtils.haversineKm(originCoords, hubCoords)
@@ -335,7 +336,8 @@ object OptimizerEngine {
             val (tAlong, crossTrackKm) = corridorTrackMetrics(originCoords, destCoords, hubCoords)
             // Skip hubs behind the origin (opposite direction) or past the destination
             if (tAlong < 0.08 || tAlong > 0.92) continue
-            if ((d1 + d2) > directKm * 1.45 + 60.0) continue
+            val detourLimit = if (hub.tier == "super") 1.55 else 1.45
+            if ((d1 + d2) > directKm * detourLimit + 60.0) continue
 
             val leg1Count = origCodes.sumOf { o -> counts["$o:${hub.code}"] ?: 0 }
             val leg2Count = destCodes.sumOf { d -> counts["${hub.code}:$d"] ?: 0 }
@@ -343,9 +345,10 @@ object OptimizerEngine {
 
             val detourKm = max(0.0, (d1 + d2) - directKm)
             val hasBoth = if (leg1Count > 0 && leg2Count > 0) 0 else 1
-            // Rank by proximity to the route track + detour + connectivity (no origin distance bias)
+            // Prefer super cities along the route track + detour + connectivity (no origin distance bias)
+            val superBonus = if (hub.tier == "super") -90.0 else 0.0
             val connBonus = min(25, leg1Count + leg2Count) * 2.0
-            val rankVal = crossTrackKm * 1.0 + detourKm * 0.5 - connBonus
+            val rankVal = crossTrackKm * 1.0 + detourKm * 0.5 - connBonus + superBonus
             scored.add(Pair(Pair(hasBoth, rankVal), hub))
         }
         scored.sortWith(compareBy({ it.first.first }, { it.first.second }))
@@ -817,11 +820,11 @@ object OptimizerEngine {
         if (directRailCount < MIN_RAIL_RESULTS && trainsWithinWindow && wantRail && railReady) {
             val origRail = incOrigin
                 .filter { it.mode == TransportMode.RAIL }
-                .sortedWith(compareBy({ if (it.tier == "major") 0 else 1 }, { it.distanceFromOriginKm ?: 999.0 }))
+                .sortedWith(compareBy({ TIER_PRIORITY[it.tier] ?: 3 }, { it.distanceFromOriginKm ?: 999.0 }))
                 .take(2)
             val destRail = incDest
                 .filter { it.mode == TransportMode.RAIL }
-                .sortedWith(compareBy({ if (it.tier == "major") 0 else 1 }, { it.distanceFromDestKm ?: 999.0 }))
+                .sortedWith(compareBy({ TIER_PRIORITY[it.tier] ?: 3 }, { it.distanceFromDestKm ?: 999.0 }))
                 .take(2)
             val majorHubs = selectConnectingMajorHubs(
                 originCoords = origCoords,

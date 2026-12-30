@@ -29,6 +29,7 @@ _CACHE_LOCK = threading.Lock()
 _STATION_DIR_CACHE: dict[str, list[CitySearchResult]] = {}
 _STATION_COORDS_CACHE: dict[str, dict[str, tuple[float, float] | None]] = {}
 _PAIR_COUNT_CACHE: dict[str, dict[tuple[str, str], int]] = {}
+_PAIR_MIN_DUR_CACHE: dict[str, dict[tuple[str, str], int]] = {}
 _GLOBAL_THREAD_LOCAL = threading.local()
 
 
@@ -456,6 +457,67 @@ class LocalRailwayCatalog:
                             out[key] = val
         return out
 
+    def pair_min_durations(
+        self,
+        origin_codes: list[str],
+        dest_codes: list[str],
+    ) -> dict[tuple[str, str], int]:
+        """Return fastest known direct train duration (minutes) between station pairs (cached)."""
+        o_list = sorted({c.strip().upper() for c in origin_codes if c.strip()})
+        d_list = sorted({c.strip().upper() for c in dest_codes if c.strip()})
+        if not self.is_available() or not o_list or not d_list:
+            return {}
+
+        with _CACHE_LOCK:
+            pair_cache = _PAIR_MIN_DUR_CACHE.setdefault(self._db_key, {})
+            missing_o: set[str] = set()
+            missing_d: set[str] = set()
+            out: dict[tuple[str, str], int] = {}
+            for oc in o_list:
+                for dc in d_list:
+                    key = (oc, dc)
+                    if key in pair_cache:
+                        val = pair_cache[key]
+                        if val > 0:
+                            out[key] = val
+                    else:
+                        missing_o.add(oc)
+                        missing_d.add(dc)
+
+        if missing_o and missing_d:
+            m_o = sorted(missing_o)
+            m_d = sorted(missing_d)
+            o_ph = ",".join("?" * len(m_o))
+            d_ph = ",".join("?" * len(m_d))
+            query = f"""
+                SELECT a.station_code, b.station_code,
+                       MIN(((b.journey_day - a.journey_day) * 1440) + (b.arrival_min - a.departure_min))
+                FROM stops a
+                JOIN stops b
+                  ON a.train_number = b.train_number
+                 AND a.sequence < b.sequence
+                WHERE a.station_code IN ({o_ph})
+                  AND b.station_code IN ({d_ph})
+                  AND a.departure_min IS NOT NULL
+                  AND b.arrival_min IS NOT NULL
+                  AND (((b.journey_day - a.journey_day) * 1440) + (b.arrival_min - a.departure_min)) > 15
+                GROUP BY a.station_code, b.station_code
+            """
+            rows = self._conn().execute(query, (*m_o, *m_d)).fetchall()
+            found: dict[tuple[str, str], int] = {
+                (str(r[0]), str(r[1])): int(r[2]) for r in rows if r[2] is not None and int(r[2]) > 0
+            }
+            with _CACHE_LOCK:
+                pair_cache = _PAIR_MIN_DUR_CACHE.setdefault(self._db_key, {})
+                for oc in m_o:
+                    for dc in m_d:
+                        key = (oc, dc)
+                        val = found.get(key, 0)
+                        pair_cache[key] = val
+                        if val > 0:
+                            out[key] = val
+        return out
+
 
 def get_catalog_pair_counts(
     origin_codes: list[str],
@@ -467,3 +529,15 @@ def get_catalog_pair_counts(
     if not catalog.is_available():
         return {}
     return catalog.pair_train_counts(origin_codes, dest_codes)
+
+
+def get_catalog_pair_min_durations(
+    origin_codes: list[str],
+    dest_codes: list[str],
+    db_path: Path = RAILWAYS_DB_PATH,
+) -> dict[tuple[str, str], int]:
+    """Return fastest known (origin, dest) direct train duration in minutes if railways.db is present."""
+    catalog = LocalRailwayCatalog(db_path=db_path)
+    if not catalog.is_available():
+        return {}
+    return catalog.pair_min_durations(origin_codes, dest_codes)
